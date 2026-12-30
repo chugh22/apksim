@@ -565,6 +565,7 @@ final class Framework {
   }
 
   LongSupplier clock = wallClock;
+  boolean usesWallClock() { return clock == wallClock; }
   long now() { return clock.getAsLong(); }
   long nowNanos() { return clock == wallClock ? System.nanoTime() : clock.getAsLong() * 1_000_000L; }
   static View view(Object peer) { return (View) ((Obj) peer).data; }

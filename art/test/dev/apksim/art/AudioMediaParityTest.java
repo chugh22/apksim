@@ -429,6 +429,57 @@ public final class AudioMediaParityTest {
     vm.call(pool, "release", "()V");
   }
 
+  /** Hold the guest looper beyond the end of a clip. The mixer continues on its own thread. */
+  private static void stalledPlayer(Vm vm, String path, int minimumFrames, int stallMs) throws Exception {
+    Object player = vm.construct(PLAYER);
+    var frames = new java.util.concurrent.atomic.AtomicInteger();
+    var peak = new java.util.concurrent.atomic.AtomicInteger();
+    var mismatch = new java.util.concurrent.atomic.AtomicInteger(-1);
+    AudioMixer.of(vm).tap = pcm -> {
+      int max = 0;
+      for (int i = 0; i < pcm.length; i++) {
+        max = Math.max(max, Math.abs((int) pcm[i]));
+        int frame = frames.get() + i / 2;
+        if (path.endsWith(".wav") && pcm[i] != Microphone.synthetic(frame)) mismatch.compareAndSet(-1, frame);
+      }
+      peak.accumulateAndGet(max, Math::max);
+      frames.addAndGet(pcm.length / 2);
+    };
+    try {
+      vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+      vm.call(player, "prepare", "()V");
+      vm.call(player, "start", "()V");
+      Thread.sleep(stallMs);
+      long deadline = System.nanoTime() + 5_000_000_000L;
+      while ((int) vm.call(player, "isPlaying", "()Z") != 0) {
+        check(System.nanoTime() < deadline, "stalled player never completed");
+        while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+        Thread.sleep(5);
+      }
+      System.out.println("stalled playback " + path + " mixed frames=" + frames + " peak=" + peak);
+      check(frames.get() >= minimumFrames && peak.get() > 500, "lost buffered audio after delayed callback");
+      check(mismatch.get() == -1, "WAV sample out of order at " + mismatch);
+    } finally {
+      vm.call(player, "release", "()V");
+      AudioMixer.of(vm).tap = null;
+    }
+  }
+
+  private static void delayedCallbacks(Vm vm) throws Exception {
+    var media = java.nio.file.Path.of("testapks/composeapp/app/src/main/assets/media/aac-lc.m4a");
+    String path = vm.storage.tempDir() + "/delayed.m4a";
+    byte[] data = java.nio.file.Files.readAllBytes(media);
+    try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
+    stalledPlayer(vm, path, 48000, 1300);
+    // Longer than the read-ahead window. The late refill must retain its entire tail.
+    short[] tone = new short[96000];
+    for (int i = 0; i < tone.length; i++) tone[i] = Microphone.synthetic(i);
+    data = wavOf(48000, 1, tone);
+    path = vm.storage.tempDir() + "/delayed.wav";
+    try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
+    stalledPlayer(vm, path, tone.length, 2100);
+  }
+
   private static void liveMic(Vm vm) throws Exception {
     if (!MacCodecs.supported("audio/mp4a-latm", true)) return;
     for (int source : new int[]{1, 5}) {
@@ -523,6 +574,7 @@ public final class AudioMediaParityTest {
   public static void main(String[] args) throws Exception {
     Vm vm = new Vm(List.of(), "audio-media-parity");
     vm.networkAllowed = vm.network = false;
+    if (MacCodecs.supported("audio/mp4a-latm", false)) delayedCallbacks(vm);
     if (args.length > 0) decodedPool(java.nio.file.Path.of(args[0]));
     persistentSurface(vm);
     mediaRecorder(vm);

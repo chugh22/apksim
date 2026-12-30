@@ -17,6 +17,7 @@ final class AudioMixer {
   private final Set<Voice> playing = Collections.newSetFromMap(new WeakHashMap<>());
   private final boolean audible, enabled;
   private final AudioFeed feed;
+  private final Framework framework;
   private int nextTrack;
   private boolean running;
   volatile Consumer<short[]> tap;
@@ -24,6 +25,7 @@ final class AudioMixer {
   static AudioMixer of(Vm vm) { return vm.state(AudioMixer.class, AudioMixer::new); }
 
   private AudioMixer(Vm vm) {
+    framework = vm.framework;
     feed = AudioFeed.of(vm);
     String mode = vm.framework.context.identity.audio();
     enabled = !mode.equals("off");
@@ -212,6 +214,8 @@ final class AudioMixer {
       case "clear" -> { playing.remove(v); v.clear(); }
       case "pause" -> { playing.remove(v); v.started = false; }
       case "resume" -> activate(v);
+      // A virtual guest clock can jump directly to completion without advancing host time.
+      case "draining" -> { return framework.usesWallClock() && !v.queue.isEmpty() ? 1 : 0; }
       case "finished" -> { return v.queue.isEmpty() ? 1 : 0; }
       case "volume" -> volume(v, a[1], a[2]);
       case "speed" -> v.speed = v.clip == null || v.rate == 1 ? number(a[1]) : Math.max(.5f, Math.min(2, number(a[1])));
@@ -260,12 +264,21 @@ final class AudioMixer {
           }
           volume(v, a[4], a[5]);
           v.speed = number(a[3]);
-          long until = (long) ((pos + 100 * (double) v.speed) * 1000);
-          while (reader.current() >= 0 && reader.time() < until) {
+          // Bound read-ahead by the actual queue, not the guest looper's clock. It can
+          // jump by seconds while drawing or during a GC. Only a seek discards samples.
+          long queued = -(long) v.position;
+          for (short[] block : v.queue) queued += block.length / v.channels;
+          long target = Math.min(262144L, (long) Math.ceil(1.25 * v.rate * Math.max(1, v.speed)));
+          long seekUs = (int) a[6] != 0 ? pos * 1000L : 0;
+          while (reader.current() >= 0 && queued < target) {
             long time = reader.time();
             short[] data = read(v, reader);
-            int skip = (int) Math.min(data.length / v.channels, Math.max(0, (pos * 1000L - time) * v.rate / 1000000)) * v.channels;
-            if (skip < data.length) v.queue.add(skip == 0 ? data : java.util.Arrays.copyOfRange(data, skip, data.length));
+            int skip = seekUs <= time ? 0 : (int) Math.min(data.length / v.channels,
+                (seekUs - time) * v.rate / 1_000_000) * v.channels;
+            if (skip < data.length) {
+              v.queue.add(skip == 0 ? data : java.util.Arrays.copyOfRange(data, skip, data.length));
+              queued += (data.length - skip) / v.channels;
+            }
           }
           activate(v);
           return reader.current() >= 0 ? 1 : 0;

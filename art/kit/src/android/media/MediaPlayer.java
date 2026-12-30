@@ -489,6 +489,12 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     renderCurrentFrame();
     if (state != STARTED) return;
     if (pos >= durationMs) {
+      // A late tick can refill audio even at the nominal end. Let the mixer finish it
+      // before completion or a loop boundary clears the voice.
+      if (audio.draining()) {
+        handler.postAtTime(tick, this, SystemClock.uptimeMillis() + 10);
+        return;
+      }
       if (looping) {
         positionMs = 0;
         startAudio();

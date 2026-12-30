@@ -9,6 +9,7 @@ final class AudioOutput {
   native boolean load(MediaExtractor source);
   native AudioOutput stream(int loops, float speed, float left, float right);
   native boolean finished();
+  native boolean draining();
   native void volume(float left, float right);
   native void speed(float speed);
   native void loops(int loops);

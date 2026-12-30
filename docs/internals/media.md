@@ -52,7 +52,11 @@ discovery, errors, playback pixels, seek and completion, extractor-to-codec outp
 
 ART audio uses one `AudioMixer` per guest. The guest submits accepted AudioTrack writes, decodes
 SoundPool samples on load (the completion callback is posted), and feeds MediaPlayer from its
-extractor about 100 ms ahead of the playhead. Only the mixer thread opens, writes and releases
+extractor in order. The queue targets 1.25 seconds at normal speed or 262,144 frames, whichever
+comes first. Only a seek drops earlier PCM. When a guest callback runs late, real-time completion
+and looping wait for the remaining audio to drain. Virtual clocks still complete at guest time.
+`AudioMediaParityTest` stalls the guest looper past the end of a short AAC clip and a WAV longer
+than the queue. Only the mixer thread opens, writes and releases
 the CoreAudio output in `libsimaudio`. A test tap sees the mixed 48 kHz stereo PCM before output
 even when headless. Missing speakers leave the guest clocks running. Playback rate uses nearest
 sample resampling, without pitch correction. Ogg support is Opus only. MP3 and ADTS frame offsets
