@@ -478,6 +478,33 @@ public final class AudioMediaParityTest {
     path = vm.storage.tempDir() + "/delayed.wav";
     try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
     stalledPlayer(vm, path, tone.length, 2100);
+    lateMixer(vm, path);
+  }
+
+  /** A busy machine wakes the mixer's thread late again and again. The clip must still end on time. */
+  private static void lateMixer(Vm vm, String path) throws Exception {
+    Object player = vm.construct(PLAYER);
+    int[] blocks = {0};
+    AudioMixer.of(vm).tap = pcm -> {
+      if (++blocks[0] % 20 == 0) java.util.concurrent.locks.LockSupport.parkNanos(150_000_000);
+    };
+    try {
+      vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+      vm.call(player, "prepare", "()V");
+      long start = System.nanoTime();
+      vm.call(player, "start", "()V");
+      while ((int) vm.call(player, "isPlaying", "()Z") != 0) {
+        check(System.nanoTime() - start < 10_000_000_000L, "a player with a late mixer never completed");
+        while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+        Thread.sleep(5);
+      }
+      long took = (System.nanoTime() - start) / 1_000_000;
+      System.out.println("2 s with a late mixer took " + took + " ms");
+      check(took >= 1900 && took < 2800, "2 s with a late mixer took " + took + " ms");
+    } finally {
+      vm.call(player, "release", "()V");
+      AudioMixer.of(vm).tap = null;
+    }
   }
 
   private static void liveMic(Vm vm) throws Exception {

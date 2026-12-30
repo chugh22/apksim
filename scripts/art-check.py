@@ -31,7 +31,6 @@ FOCUS = ROOT / "testapks/focus-fixture/focus-fixture.apk"
 KEYBOARD = ROOT / "testapks/keyboard-fixture/keyboard-fixture.apk"
 LOCALE = ROOT / "testapks/locale-fixture/locale-fixture.apk"
 COMPOSE = ROOT / "testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
-METAL = ROOT / "work/runtime/libartmetal.dylib" if sys.platform == "darwin" else Path("/nowhere")
 
 
 def check(condition, detail):
@@ -56,7 +55,6 @@ def font_test_env(tmp):
 
 def test_jar(tmp):
     with zipfile.ZipFile(JAR) as jar:
-        gpu = "dev/apksim/art/Angle.class" in jar.namelist() and METAL.exists()
         sqlite = "dev/apksim/art/Sqlite.class" in jar.namelist()
         angle = sys.platform == "darwin" and "dev/apksim/art/Angle.class" in jar.namelist()
         for name in jar.namelist():
@@ -94,6 +92,10 @@ def test_jar(tmp):
                 subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.renderer=METAL",
                                 *opts, "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test],
                                check=True, timeout=90)
+            for fault in ("surface", "lost"):  # Each way back to software needs a process of its own: a failure stays.
+                subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", *opts,
+                                "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art.GlesTest", fault],
+                               check=True, timeout=90)
         else:
             print("No Metal device, testing software GLES fallback only")
         subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
@@ -117,10 +119,6 @@ def test_jar(tmp):
         subprocess.run([java, "@art/jvm.options", *required, "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art." + test, *extra], check=True, timeout=90,
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)
-    if gpu:  # What drawing on the GPU gives against software, then each way back to software in a process of its own.
-        for test in ["GpuTest"], ["GlesTest"], ["GlesTest", "open"], ["GlesTest", "surface"], ["GlesTest", "lost"]:
-            subprocess.run([java, "@art/jvm.options", "@art/jvm-native.options", "-Djava.awt.headless=true", f"-Dapksim.art.metal={METAL}",
-                            "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test[0], *test[1:]], check=True, timeout=180)
     for hot in 0, 1:  # Only the interpreter, then only translated code. The runs above mix them.
         for test in "ArmCpuTest", "ArmLoopTest", "ArmCallsTest", "ArmJniTest":
             subprocess.run([java, "@art/jvm.options", "@art/jvm-native.options", "@art/jvm-c2.options", "-Djava.awt.headless=true",

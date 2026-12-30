@@ -116,7 +116,8 @@ final class AudioMixer {
             if (++idle > 12) return; // let CoreAudio drain its ring
           } else {
             idle = 0;
-            long micros = System.currentTimeMillis() * 1000L;
+            // When this block was due: several go out at once after a late wake.
+            long micros = System.currentTimeMillis() * 1000L - Math.max(0, System.nanoTime() - next) / 1000;
             playing.removeIf(v -> { v.mix(sum, micros); return v.queue.isEmpty(); });
           }
         }
@@ -131,7 +132,9 @@ final class AudioMixer {
           }
           speaker.write(pcm);
         }
-        next = Math.max(next + 10_000_000, System.nanoTime());
+        // A busy machine wakes this thread late. Make up for it, or sound and the ends of clips fall ever further
+        // behind. The speaker's ring takes 100 ms at once.
+        next = Math.max(next + 10_000_000, System.nanoTime() - (audible ? 100_000_000 : 1_000_000_000));
         LockSupport.parkNanos(next - System.nanoTime());
       }
     } finally {

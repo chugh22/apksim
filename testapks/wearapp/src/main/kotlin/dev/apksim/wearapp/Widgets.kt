@@ -171,7 +171,7 @@ class CounterWidgetService : GlanceWearWidgetService() {
 }
 
 /** Whole-card clickable container with a competing inner button, dark text on a light card, then no background on update. */
-class CardWidget : GlanceWearWidget() {
+class TapCardWidget : GlanceWearWidget() {
   override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
     val label = "Card $count"
     val innerLabel = "Inner $innerCount"
@@ -183,7 +183,7 @@ class CardWidget : GlanceWearWidget() {
     return WearWidgetDocument(background = bg) {
       RemoteColumn(
         RemoteModifier.fillMaxSize().clickable(rememberPendingIntentAction { ctx ->
-          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, CardWidgetReceiver::class.java).putExtra("which", "card"), PendingIntent.FLAG_IMMUTABLE)
+          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, TapCardWidgetReceiver::class.java).putExtra("which", "card"), PendingIntent.FLAG_IMMUTABLE)
         }),
         horizontalAlignment = RemoteAlignment.CenterHorizontally,
       ) {
@@ -191,7 +191,7 @@ class CardWidget : GlanceWearWidget() {
         RemoteText(
           innerLabel.rs,
           RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
-            PendingIntent.getBroadcast(ctx, 2, Intent(ctx, CardWidgetReceiver::class.java).putExtra("which", "inner"), PendingIntent.FLAG_IMMUTABLE)
+            PendingIntent.getBroadcast(ctx, 2, Intent(ctx, TapCardWidgetReceiver::class.java).putExtra("which", "inner"), PendingIntent.FLAG_IMMUTABLE)
           }),
           color = Color(0xFF102030).rc,
           fontSize = 12.rsp,
@@ -207,13 +207,13 @@ class CardWidget : GlanceWearWidget() {
   }
 }
 
-class CardWidgetReceiver : BroadcastReceiver() {
+class TapCardWidgetReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.getStringExtra("which") == "inner") CardWidget.innerCount++ else CardWidget.count++
+    if (intent.getStringExtra("which") == "inner") TapCardWidget.innerCount++ else TapCardWidget.count++
     val pending = goAsync()
     MainScope().launch {
       try {
-        CardWidget().triggerUpdateAll(context)
+        TapCardWidget().triggerUpdateAll(context)
       } finally {
         pending.finish()
       }
@@ -221,25 +221,25 @@ class CardWidgetReceiver : BroadcastReceiver() {
   }
 }
 
-@AssociateWithGlanceWearWidget(CardWidget::class)
-class CardWidgetService : GlanceWearWidgetService() {
-  override val widget: GlanceWearWidget = CardWidget()
+@AssociateWithGlanceWearWidget(TapCardWidget::class)
+class TapCardWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = TapCardWidget()
 }
 
 /** Two competing nested clickable RemoteBox containers wrapping non-clickable text. */
-class ButtonsWidget : GlanceWearWidget() {
+class TwoButtonsWidget : GlanceWearWidget() {
   override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
     val labelA = "BoxA $countA"
     val labelB = "BoxB $countB"
     return WearWidgetDocument(background = green) {
       RemoteColumn(RemoteModifier.fillMaxSize(), horizontalAlignment = RemoteAlignment.CenterHorizontally) {
         RemoteBox(RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
-          PendingIntent.getBroadcast(ctx, 10, Intent(ctx, ButtonsWidgetReceiver::class.java).putExtra("which", "a"), PendingIntent.FLAG_IMMUTABLE)
+          PendingIntent.getBroadcast(ctx, 10, Intent(ctx, TwoButtonsWidgetReceiver::class.java).putExtra("which", "a"), PendingIntent.FLAG_IMMUTABLE)
         })) {
           Line(labelA)
         }
         RemoteBox(RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
-          PendingIntent.getBroadcast(ctx, 11, Intent(ctx, ButtonsWidgetReceiver::class.java).putExtra("which", "b"), PendingIntent.FLAG_IMMUTABLE)
+          PendingIntent.getBroadcast(ctx, 11, Intent(ctx, TwoButtonsWidgetReceiver::class.java).putExtra("which", "b"), PendingIntent.FLAG_IMMUTABLE)
         })) {
           Line(labelB)
         }
@@ -253,13 +253,13 @@ class ButtonsWidget : GlanceWearWidget() {
   }
 }
 
-class ButtonsWidgetReceiver : BroadcastReceiver() {
+class TwoButtonsWidgetReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.getStringExtra("which") == "b") ButtonsWidget.countB++ else ButtonsWidget.countA++
+    if (intent.getStringExtra("which") == "b") TwoButtonsWidget.countB++ else TwoButtonsWidget.countA++
     val pending = goAsync()
     MainScope().launch {
       try {
-        ButtonsWidget().triggerUpdateAll(context)
+        TwoButtonsWidget().triggerUpdateAll(context)
       } finally {
         pending.finish()
       }
@@ -267,7 +267,7 @@ class ButtonsWidgetReceiver : BroadcastReceiver() {
   }
 }
 
-@AssociateWithGlanceWearWidget(ButtonsWidget::class)
-class ButtonsWidgetService : GlanceWearWidgetService() {
-  override val widget: GlanceWearWidget = ButtonsWidget()
+@AssociateWithGlanceWearWidget(TwoButtonsWidget::class)
+class TwoButtonsWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = TwoButtonsWidget()
 }
