@@ -1,5 +1,6 @@
 package dev.apksim.art;
 
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -12,6 +13,11 @@ final class Jit {
   /** Instructions a method executes before it is worth compiling. 0 with -Dapksim.art.jit=false: never. */
   static final long THRESHOLD = Boolean.parseBoolean(System.getProperty("apksim.art.jit", "true"))
       ? Long.getLong("apksim.art.jitThreshold", 3000) : Long.MAX_VALUE;
+  /**
+   * The same from the first touch or key on. Compiling costs a launch more than it saves, as most of what runs then never
+   * runs again, and an app that nobody touches needs no memory for it. Afterwards a scroll is what somebody waits for.
+   */
+  static final long USED = Math.min(THRESHOLD, Long.getLong("apksim.art.jitUsed", 500));
   private static final boolean TRACE = Boolean.getBoolean("apksim.art.jitTrace");
   /** Checks want failures in the open and no races with a compiler thread. */
   private static final boolean SYNC = Boolean.getBoolean("apksim.art.jitSync");
@@ -23,6 +29,9 @@ final class Jit {
 
   private final Vm vm;
   private final LinkedBlockingQueue<Request> queue = new LinkedBlockingQueue<>();
+  /** Methods that ran a while during the launch, compiled when nothing else is waiting. */
+  private final ConcurrentLinkedQueue<DexMethod> later = new ConcurrentLinkedQueue<>();
+  private volatile boolean used;
   private Thread[] threads;
   private final AtomicInteger methods = new AtomicInteger(), failed = new AtomicInteger();
   private final AtomicLong bytes = new AtomicLong(), nanos = new AtomicLong();
@@ -43,9 +52,36 @@ final class Jit {
     if (m.limit < 0) { ((DexMethod.Observed) m).left(); return; }
     synchronized (m) {
       if (m.limit == Long.MAX_VALUE) return;
+      if (!used && m.count <= THRESHOLD) {
+        m.limit = THRESHOLD;
+        later.add(m);
+        return;
+      }
       m.limit = Long.MAX_VALUE;
     }
     request(new Request(m, -1));
+  }
+
+  /** Somebody uses the app. A test has a guest of its own and is soon over. */
+  void used() {
+    if (used || vm.instrumentation != null) return;
+    used = true;
+    if (later.isEmpty()) return;
+    start();
+    for (int i = 0; i < threads.length; i++) queue.add(IDLE); // wakes a compiler thread that waits
+  }
+
+  private static final Request IDLE = new Request(null, -1);
+
+  /** The next method that a launch left behind, unless it was compiled meanwhile. */
+  private Request left() {
+    if (!used) return null;
+    for (DexMethod m; (m = later.poll()) != null; ) synchronized (m) {
+      if (m.limit == Long.MAX_VALUE) continue;
+      m.limit = Long.MAX_VALUE;
+      return new Request(m, -1);
+    }
+    return null;
   }
 
   /** Code that can take over an interpreted invocation which is about to run the loop header at pc. */
@@ -61,6 +97,11 @@ final class Jit {
 
   private void request(Request r) {
     if (SYNC) { compile(r); return; }
+    start();
+    queue.add(r);
+  }
+
+  private void start() {
     synchronized (queue) {
       if (threads == null) {
         int count = Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
@@ -73,12 +114,16 @@ final class Jit {
         }
       }
     }
-    queue.add(r);
   }
 
   private void work() {
     try {
-      while (!vm.threads.closed) compile(queue.take());
+      while (!vm.threads.closed) {
+        Request r = queue.poll();
+        if (r == null) r = left();
+        if (r == null) r = queue.take();
+        if (r != IDLE) compile(r);
+      }
     } catch (InterruptedException e) {
       // Closed.
     }
@@ -104,11 +149,12 @@ final class Jit {
     long start = System.nanoTime();
     CallCode code;
     try {
-      JitMethod compiler = new JitMethod(vm, m, r.osr);
-      byte[] file = compiler.emit();
+      JitMethod compiler = JitMethod.of(vm, m, r.osr);
+      byte[] file = compiler.file();
       HANDOFF.set(compiler.constants());
       code = CallShapes.instance(file);
       code.vm = vm;
+      if (r.osr < 0 || !compiler.inlined().isEmpty()) vm.stack.compiled(code.getClass(), r.osr < 0 ? m : null, compiler.inlined());
       bytes.addAndGet(file.length);
       methods.incrementAndGet();
       if (TRACE) System.err.printf("[jit] %s%s %d units, %d bytes, %.2f ms%n", m, r.osr < 0 ? "" : " at " + r.osr,
@@ -124,7 +170,6 @@ final class Jit {
       m.osr = new Osr(r.osr, code, m.osr);
       return;
     }
-    vm.stack.compiled(code.getClass(), m);
     synchronized (m) {
       // Adapters made for callers stay valid: they reach the method through run() and invoke().
       m.compiled = code;

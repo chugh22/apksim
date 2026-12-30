@@ -305,6 +305,7 @@ final class Windows {
   }
 
   boolean pointerTo(Screen only, int action, long down, long at, int[] ids, float[] xs, float[] ys) {
+    fw.vm.jit.used();
     boolean lifted = (action & 255) == 1 || (action & 255) == 3;
     pointer = lifted ? null : new float[] {xs[0], ys[0]};
     if (drag != null) {
@@ -396,6 +397,7 @@ final class Windows {
 
   /** Deliver a key press to the window with focus, then move focus if nothing used it. */
   boolean key(int code, int meta) {
+    fw.vm.jit.used();
     Win win = top();
     if (win == null) return false;
     boolean down = keyEvent(win, Keys.make(vm, 0, code, meta));

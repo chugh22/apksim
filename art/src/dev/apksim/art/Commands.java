@@ -10,7 +10,6 @@ import java.util.*;
 
 /** Input and inspection commands of the control channel. Touches and keys go through the windows as a device's do. */
 final class Commands {
-  private static final int FRAME = 16;
   private final Framework fw;
   private long fpsStart = System.nanoTime();
   private int fpsFrames;
@@ -112,8 +111,7 @@ final class Commands {
   }
   private void turn(long until) {
     fw.tick();
-    long left = until - System.nanoTime();
-    if (left > 0) try { Thread.sleep(left / 1_000_000, (int) (left % 1_000_000)); }
+    try { Pacing.sleepUntil(until); }
     catch (InterruptedException e) { Thread.currentThread().interrupt(); }
   }
 
@@ -128,11 +126,11 @@ final class Commands {
     if (!fw.finished()) fw.tick(); // a click is posted, and its effect belongs to the answer
   }
 
-  /** Fingers move in steps of a frame, at the pace of the clock, so that velocities are those of the gesture. */
+  /** Fingers move in steps of a frame of the display, at the pace of the clock, so that velocities are those of the gesture. */
   private void move(float[][] from, float[][] to, int ms) {
     down = at = fw.now();
     fingers.clear();
-    int n = from.length, steps = Math.max(1, ms / FRAME);
+    int n = from.length, steps = (int) Math.max(1, ms * 1_000_000L / fw.frameNanos());
     long start = System.nanoTime();
     for (int i = 0; i < n; i++) {
       fingers.put(i, from[i].clone());
@@ -473,7 +471,7 @@ final class Commands {
         return "maxfps " + fw.maxFps;
       }
       case "renderer" -> { return Gpu.status(); }
-      case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames)"; }
+      case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames), " + fw.pace.read(fw.frameNanos()); }
       case "fps" -> {
         long end = System.nanoTime();
         int count = fw.frames() - fpsFrames;

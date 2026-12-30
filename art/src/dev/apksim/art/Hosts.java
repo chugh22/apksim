@@ -225,6 +225,16 @@ final class Hosts {
     catch (Throwable t) { throw sneak(t); }
   }
 
+  /** The Java method that invoke would call for this receiver. Null when more than its type decides that. */
+  static Method direct(String owner, Obj self, MethodKey called) {
+    if (called.name.equals("<init>") || owner.equals(NativeActivity.TYPE)) return null;
+    Class<?> type = HOSTS.get(owner);
+    if (self == null ? type == null : type != null ? !type.isInstance(self.data) : !(self.data instanceof Peer) || owner.startsWith("Ljava/")) return null;
+    Host host = shape(self == null ? type : self.data.getClass());
+    Call call = (self == null ? host.statics : host.calls).computeIfAbsent(called.key, key -> find(host, called.name, called.descriptor, self == null));
+    return call == MISSING || call.own > 1 ? null : (Method) call.code.executable();
+  }
+
   @SuppressWarnings("unchecked")
   private static <T extends Throwable> RuntimeException sneak(Throwable t) throws T { throw (T) t; }
 

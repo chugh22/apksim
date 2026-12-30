@@ -239,7 +239,8 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   pause. The interval shortens with more garbage. Beyond 32 MiB of growth the interval shortens
   faster, reaching 50 times the previous pause at 64 MiB. Otherwise a single expensive collection
   during startup can keep a whole recreated screen resident while a timer fires every frame.
-  IdleTrimTest covers a burst after a 200 ms pause, the steady animation rate and the cooldown.
+  Between two swipes (nothing drawn for 150 ms) 16 MiB of garbage are collected without the two seconds of quiet.
+  IdleTrimTest covers a burst after a 200 ms pause, the steady animation rate, the cooldown and swipes.
   One such app kept 80 MB for 31 MB of live objects, another 162 MB for 100. `Scratch.clear` is needed because a soft reference used since the last
   collection survives the next. `Stats` follows the units of `Host`. On Windows, if the PowerShell working-set
   query times out or returns no usable value, it reads the same PID's working set in KiB from
@@ -483,6 +484,8 @@ up to 4.6 s for a larger app the cache was not trained on, against 0.3 s and 0.7
 - `scripts/check-thread-priority.sh APK` (Mac, by hand: CI's Mac job only times launches) launches headless and
   fails unless at least four threads are at priority 46 or above, and none with `noBoost`: the native calls' failures
   are silent, so a change to the sandbox or to macOS's rules would otherwise only show as slower launches.
+- **The ART engine** raises the same way its main thread and the VM thread (`Pacing.raise`), from `Main.run`, so a standby once it has
+  a launch. `check-thread-priority.sh --engine art APK` checks a cold launch, a waiting standby and the launch it takes.
 - **Candidates ruled out** (interleaved, a larger app the cache was not trained on, 24 spinners, 8 launches each):
   the standby carrying a background class into its launch (its threads are at 31, with one dispatch thread at 20
   and one at 4, before and after the hand-off); the main thread waiting on worker threads (class loading and

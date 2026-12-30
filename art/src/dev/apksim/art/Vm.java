@@ -88,6 +88,8 @@ final class Vm {
   private final DexLinks[] links;
   private volatile DexLinks[] path;
   private final Map<String, DexClass> classes = new ConcurrentHashMap<>();
+  /** Guards what classes know of their subclasses (DexClass.sole). */
+  final Object hierarchy = new Object();
   private final Set<String> absentClasses = ConcurrentHashMap.newKeySet();
   private final Map<String, TypeLink> types = new ConcurrentHashMap<>();
   // Methods by descriptor, then name: a lookup from the framework builds no string.
@@ -202,7 +204,15 @@ final class Vm {
     return known != null ? known : names.computeIfAbsent(name, n -> new MethodKey(n, descriptor));
   }
 
-  static String hostType(Class<?> c) { return HOST_TYPES.get(c); }
+  /** Asked about the library object behind most arguments. A class value takes dozens of instructions in C1's code. */
+  static String hostType(Class<?> c) {
+    int at = c.hashCode() & RECENT_TYPES.length - 1;
+    HostType known = RECENT_TYPES[at];
+    if (known == null || known.type != c) RECENT_TYPES[at] = known = new HostType(c, HOST_TYPES.get(c));
+    return known.name;
+  }
+  private record HostType(Class<?> type, String name) {}
+  private static final HostType[] RECENT_TYPES = new HostType[256];
 
   void trim() {
     files.forEach(DexFile::clearCaches);
@@ -373,6 +383,11 @@ final class Vm {
     return type.startsWith("Landroid/") && !type.startsWith("Landroid/support/") && !Kit.has(type)
         || type.startsWith(XML) && !Kit.has(type) || type.startsWith(NoGpu.KHRONOS)
         || type.equals(SystemManagers.INFLATER);
+  }
+
+  /** Whether the framework answers for a type, where no class of the APK or the kit does. */
+  static boolean framework(String owner) {
+    return owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS);
   }
 
   private static final Map<String, Boolean> LIBRARY = new ConcurrentHashMap<>();
@@ -652,7 +667,7 @@ final class Vm {
       if (key.equals("equals(Ljava/lang/Object;)Z")) return Peer.same(this, obj, args[0]);
       if (key.equals("hashCode()I")) return Peer.hash(this, obj);
       if (key.equals("toString()Ljava/lang/String;")) {
-        if (owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS)) {
+        if (framework(owner)) {
           Object text = Platform.invoke(this, owner, key, obj, args);
           if (text != Platform.MISSING) return text;
         }
@@ -660,7 +675,7 @@ final class Vm {
         if (HostApi.boot(owner)) return binaryName(obj.type) + "@" + Integer.toHexString(System.identityHashCode(obj));
       }
     }
-    if (owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS)) {
+    if (framework(owner)) {
       try { return framework.invoke(owner, k, receiver, args); }
       catch (UnsupportedOperationException e) {
         // Every object prints as something. Platform classes with text of their own answer before this.

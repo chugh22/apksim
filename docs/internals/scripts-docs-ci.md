@@ -209,6 +209,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   standalone build and starts the JAR directly on Windows. `--min-saving PERCENT` sets an additional minimum RSS reduction per screen.
   `--cycles` and `--compose-cycles` check recreation, navigation and Compose interactions. They fail
   on more than 32 MiB of idle growth after cooldown. See docs/art.md for the paired measurements.
+- `scripts/art-frame-bench.py` measures what a frame of a scrolling app costs the main thread, by CPU time and by instructions (Mac),
+  for one build or several in turn (`--jar JAR[,JVMOPTION...]`). It runs `art/bench/dev/apksim/art/FrameBench.java` in the engine's
+  package, with a clock it steps itself (JDK 22+; by hand).
 - `scripts/art-bench.py` measures the DEX engine: instructions per second on `testapks/vm-fixture`'s loops and time and
   instructions to an APK's first frame, alternating between builds given with `--jar`. The loops check their results.
   `testapks/vm-fixture/build.sh` rebuilds the fixture's DEX files and `expected.txt`, which is what a JVM prints for

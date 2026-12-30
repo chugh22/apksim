@@ -28,9 +28,15 @@ final class MethodLink extends CallTarget {
 
   /** What this site reached last. Sites that see several classes find the others in their class's table. */
   Cached cache = NONE;
+  /** How often a receiver's class was not the one in the cache. */
+  int turns;
   /** Direct code for a library method that this site calls often. */
   CallCode hosted;
-  private int calls;
+  /** How the platform answers the receivers seen here. */
+  PlatformCall known;
+  /** The framework's Java method that hosted calls. */
+  java.lang.reflect.Method reached;
+  private int calls, refused;
   private boolean absent;
   /** A static call's method once its class has been initialized. */
   DexMethod target;
@@ -57,6 +63,7 @@ final class MethodLink extends CallTarget {
     if (k.cls == c) return k;
     Cached[] all = c.lookups;
     k = all[id & all.length - 1];
+    turns++;
     return k != null && k.link == this ? k : lookup(receiver);
   }
 
@@ -131,18 +138,33 @@ final class MethodLink extends CallTarget {
   @Override boolean receiver() { return kind != STATIC; }
   @Override Object run(Vm vm, long[] p, Object[] r) { return platform(p, r); }
 
-  private synchronized void host() {
+  /** Null when each call has to go through dispatch. A site gives up on receivers that are always different. */
+  PlatformCall learn(Object receiver) {
+    if (refused > 16) return null;
+    PlatformCall more = PlatformCall.add(known, this, receiver);
+    if (more == known) { refused++; return null; }
+    return known = more;
+  }
+
+  private synchronized void host(Object receiver) {
     if (caller != null && caller.type.startsWith(GuestDex.PREFIX) && (key.name.equals("load") || key.name.equals("loadLibrary"))) return;
     CallShapes.Shape shape = CallShapes.of(key, kind != STATIC);
     if (shape == null) return;
     prepare();
     CallCode direct = HostCalls.of(this, CallShapes.adapter(shape, this, vm));
+    if (direct == null) direct = HostCalls.framework(this, receiver, CallShapes.adapter(shape, this, vm));
     if (direct != null) entry = hosted = direct;
   }
 
   /** A call the platform answers. A primitive result goes to p[0]. */
   Object platform(long[] p, Object[] r) {
-    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) host();
+    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) host(kind == STATIC ? null : r[0]);
+    if (calls > 1) {
+      Object receiver = kind == STATIC ? null : r[0];
+      PlatformCall call = PlatformCall.find(known, receiver);
+      if (call == null) call = learn(receiver);
+      if (call != null) return Vm.store(call.run(this, receiver, p, r), key.returns, p, this);
+    }
     Object[] w = Interpreter.box(key, kind != STATIC, p, r);
     Object result = vm.dispatch(kind == VIRTUAL ? vm.receiverType(w[0], ref) : ref.owner(), key,
         kind == STATIC ? null : w[0], w, caller == null ? null : caller.type);

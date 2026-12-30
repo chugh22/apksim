@@ -65,6 +65,9 @@ final class Rt {
   }
   static boolean differ(Object a, Object b) { return !same(a, b); }
 
+  /** Whether code written for one receiver class can run. */
+  static boolean is(Object o, DexClass c) { return o instanceof Inst i && i.cls == c; }
+
   static Object create(TypeLink type, CallCode code) { return code.vm.allocate(type); }
   static Object array(int n, TypeLink type) { return type.array(n); }
   static void fill(Object array, DexMethod m, int at) { Interpreter.fillArray(m.insns(), at, array); }

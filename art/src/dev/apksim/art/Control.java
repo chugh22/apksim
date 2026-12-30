@@ -19,8 +19,16 @@ final class Control implements AutoCloseable {
   // and late accessibility trees, so a driver can send its next command to the new guest.
   private final java.util.Set<Request> pending = ConcurrentHashMap.newKeySet();
 
+  private Request take(long until) throws InterruptedException {
+    for (;;) {
+      long left = until - System.nanoTime();
+      Request request = requests.poll(Pacing.step(left), TimeUnit.NANOSECONDS);
+      if (request != null || left <= 0) return request;
+    }
+  }
+
   Request poll(long nanos) throws InterruptedException {
-    Request request = requests.poll(nanos, TimeUnit.NANOSECONDS);
+    Request request = take(System.nanoTime() + nanos);
     if (request == null || request.line == null) return null; // a wake from either generation
     pending.add(request);
     request.answer.whenComplete((answer, failure) -> pending.remove(request));

@@ -32,6 +32,7 @@ public final class VmTest {
         expect(lines.get(1), vm.callStatic(OWNER, "run", "()Ljava/lang/String;"), "round " + i);
       for (int i = 0; i < 5; i++)
         expect(lines.get(2), vm.callStatic(OWNER, "threads", "()Ljava/lang/String;"), "threads");
+      expect(lines.get(3), vm.callStatic(OWNER, "late", "()Ljava/lang/String;"), "late");
       if (vm.instructions() < 100_000L * rounds / 40) throw new AssertionError("lost instruction counts");
     }
   }

@@ -18,6 +18,9 @@ final class IdleTrim {
   /** Garbage that is worth a collection. */
   static final long WORTH = 3 << 20, BUSY_WORTH = 16 << 20;
 
+  /** Nothing has moved for this long: between two swipes a collection for BUSY_WORTH stops nobody's scrolling. */
+  static final long GAP = TimeUnit.MILLISECONDS.toNanos(150);
+
   interface Heap {
     long used();
     void collect();
@@ -55,6 +58,8 @@ final class IdleTrim {
       double weight = Math.min(10, garbage + 3 * Math.max(0, garbage - 2));
       if (live < 0 || garbage >= 1 && (now - last) * weight >= 500.0 * took) collect(now);
       else busy = now + TimeUnit.SECONDS.toNanos(1);
+    } else if (idle > 100 && now - gap() >= 0 && heap.used() - live >= BUSY_WORTH) {
+      collect(now);
     } else if (now - at >= 0 && idle > 100) {
       if (live < 0 || heap.used() - live >= WORTH) collect(now);
       else {
@@ -63,8 +68,14 @@ final class IdleTrim {
         pause = Math.min(LONGEST, pause * 2);
       }
     }
-    return idle <= 100 ? idle : Math.min(idle, TimeUnit.NANOSECONDS.toMillis(Math.max(0, at - clock.getAsLong())) + 1);
+    if (idle <= 100) return idle;
+    now = clock.getAsLong();
+    long due = now - gap() < 0 && heap.used() - live >= BUSY_WORTH ? Math.min(at, gap()) : at;
+    return Math.min(idle, TimeUnit.NANOSECONDS.toMillis(Math.max(0, due - now)) + 1);
   }
+
+  /** No earlier than any quiet app's next collection, and not before the first one has said what stays. */
+  private long gap() { return live < 0 ? at : Math.max(next, frame + GAP); }
 
   private void collect(long now) {
     heap.collect();

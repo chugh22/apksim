@@ -9,6 +9,7 @@ public final class Main {
   private Path apk, token, shot, testApk, bundlesDir, coverageDir, testOutputs;
   private String apkSpec;
   private boolean bundlesAll, testWorker, pooled;
+  private boolean waiting; // a standby's own launch
   private int bundlesMax = 50;
   private final java.util.List<java.util.regex.Pattern> bundlesRedact = new java.util.ArrayList<>();
   private java.util.List<String> reproArgs = java.util.List.of();
@@ -654,6 +655,7 @@ public final class Main {
   /** What a standby does while it waits for a launch: one of its own, whose first frame nobody sees. */
   static void warmUp(Path apk) throws Exception {
     Main main = new Main();
+    main.waiting = true;
     main.parse(new String[] {"--headless", "--no-network", "--exit-after-first-frame", apk.toString()});
     main.run();
   }
@@ -762,6 +764,7 @@ public final class Main {
         foldState, statusBar, navBar, java.util.List.copyOf(sysfs), skin, explicitDevice, deviceKind,
         recConfig.active() ? recConfig : null, java.util.List.copyOf(skipLibraries), realtimeClock, gles);
     boolean allowWebNet = onlineWebView && !noNetwork && (recording == null || unmatchedPolicy() == HarReplay.UnmatchedPolicy.FETCH);
+    if (testApk == null && !waiting) Pacing.raise();
     if (testApk != null) {
       if (nativeWebView) dev.apksim.webview.Mac.require(onlineWebView, allowWebNet);
       TestBundles.Config bundleConfig = bundlesDir == null ? null

@@ -771,13 +771,19 @@ only for methods it resolves. Reading `stats` does not create those records for 
 
 Every method starts in the interpreter. One that has executed 3,000 instructions, or a loop still running after 1,024
 turns, is compiled on a background thread to a JVM class. Later calls use it, and a running loop moves over at its next
-turn. A library method called 48 times from one place gets a direct JDK call there. All of this
+turn. From the first touch or key on, 500 instructions are enough, and the methods that passed that during the launch are
+compiled in the background: a launch runs most of its code once, and what comes after it is what somebody waits for. A
+library method called 48 times from one place gets a direct JDK call there. All of this
 happens in plain Java on JDK 17 and newer, and no app code is kept between launches. For a suspected miscompile, compare with
 
 ```bash
 java @art/jvm.options -Dapksim.art.jit=false -jar work/art.jar --headless app.apk                          # interpret only
 java @art/jvm.options -Dapksim.art.jitSync=true -Dapksim.art.jitThreshold=0 -jar work/art.jar --headless app.apk   # compile all
 ```
+
+Compiled code contains the small methods it calls, up to 40 code units each: Compose makes some 59,000 calls to draw a frame of a
+scrolling list, half of them to methods of at most 8 units. A call that could reach several methods contains the one it has
+always reached, behind a check. Stack traces show every method as if it had been called. `-Dapksim.art.inline=0` turns this off.
 
 `-Dapksim.art.jitTrace=true` logs each compiled method. `scripts/art-check.py` runs the language fixture
 (`testapks/vm-fixture`) in all three ways against the answers of a JVM. To measure throughput, or two builds against
@@ -809,13 +815,43 @@ interleaved launches of each build, from the tap to the new screen, M-series Mac
 | Its second tab | 107 ms | 84 ms | 18% fewer |
 | A dialog of a notification app (views) | 201 ms | 174 ms | 14% fewer |
 
-Later, inlining only small methods into the engine's compiled code (`-XX:C1MaxInlineSize=20` in place of the JVM's 35) cut the
-work of its compiler. Scrolling the Compose sample took 4.75 ms of CPU per frame instead of 5.46 (medians
-of four alternating launches), and an app's first seconds 10% less CPU. First frames did not change.
+`-XX:-DontCompileHugeMethods` lets the JVM compile what it otherwise interprets for good, a method of more than 8,000 bytes of
+its own code. The compiled form of a large composable is one.
 
 First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: young generations of 12 and
 16 MB, which collect less often and pause longer, two or three C1 threads, lower C1 thresholds, and filling the straight part of
 round-cornered shapes as rectangles.
+
+## Frames per second
+
+`frames` answers how evenly frames came since it was last asked: the time from one frame to the next, and the main thread's work
+in each. Only frames in a row count. Headless, nothing is drawn as pixels, so this is the app's own work, not a window's.
+
+```bash
+python3 scripts/drive.py 7400 frames 'swipe 400 1400 400 400 150' 'wait 500' 'swipe 400 500 400 1500 150' 'wait 500' frames
+python3 scripts/art-frame-bench.py --jar before.jar --jar work/art.jar app.apk    # builds against each other, without a display's pace
+```
+
+The Compose sample's list, eight swipes up and down right after its launch and then sixteen more, M-series Mac, JDK 24, two
+alternating launches of each build with the same result:
+
+| Scrolling | Before | After |
+|---|---:|---:|
+| Frames per second, first eight swipes | 105 | 120 |
+| Frames per second, next sixteen | 106 | 120 |
+| Time between two frames, 95% / 99% under | 18.2 / 22.8 ms | 8.4 / 12.0 ms |
+| Work of a frame, 95% / 99% under | 7.7 / 11.4 ms | 4.5 / 7.8 ms |
+| Main thread instructions for a frame, mean (`art-frame-bench.py`) | 17.9 M | 9.6 M |
+
+- macOS ends a timed wait half as late again as was asked for, which made every other frame miss its refresh. The main loop now
+  waits in shorter and shorter steps (`Pacing`). Its thread also has the priority of a Mac app's, except in a test run or with
+  `JAVA_TOOL_OPTIONS=-Dapksim.noBoost=true` around the launch.
+- A `swipe` or `drag` moves the finger once for each refresh, not every 16 ms.
+- In the first seconds of scrolling, about 6% of frames still take longer than 8.3 ms, up to 20 ms: they compose new items
+  with code that is not compiled yet. Later about 1% do.
+- An app that never stops moving loses about nine frames to a full collection, at most every eight seconds. When it stands still
+  for 150 ms, between two swipes, the collection happens there.
+- Memory after such a scroll is about 15 MB more than before, for compiled code. An app nobody touches uses what it did.
 
 ## Stress and compatibility checks
 

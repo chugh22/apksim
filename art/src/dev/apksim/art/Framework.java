@@ -412,6 +412,7 @@ final class Framework {
   Screen lastStarted;
   boolean finished() { return !noActivity && !launcher.enabled() && stack.isEmpty(); }
   int frames() { return frames; }
+  final FramePace pace = new FramePace();
 
   BufferedImage render() {
     if (launcher.isShown()) return launcher.render();
@@ -443,6 +444,7 @@ final class Framework {
       long heldDue = lastFrameNs == Long.MIN_VALUE ? nowNs : lastFrameNs + frameNanos();
       delayNs = Math.min(delayNs, Math.max(0, heldDue - nowNs));
     }
+    if (delayNs > 2 * frameNanos()) pace.idle();
     return delayNs;
   }
 
@@ -509,7 +511,7 @@ final class Framework {
     long left;
     while ((left = nextFrameNs - nowNanos()) > 0) {
       if (Thread.currentThread().isInterrupted()) return;
-      java.util.concurrent.locks.LockSupport.parkNanos(left);
+      java.util.concurrent.locks.LockSupport.parkNanos(Pacing.step(left));
     }
     turn();
   }
@@ -517,7 +519,8 @@ final class Framework {
   private void turn(boolean drawNow) {
     if (inFrame) return;
     AppRestarts.check(vm);
-    long nowNs = nowNanos();
+    long nowNs = nowNanos(), began = System.nanoTime();
+    int before = frames;
     long frameNs = frameNanos();
     if (held && (lastFrameNs == Long.MIN_VALUE || nowNs >= lastFrameNs + frameNs)) dirty = true;
     if (posted.getAndSet(false)) dirty = true;
@@ -563,6 +566,7 @@ final class Framework {
       if (movies != null) movies.capture(windows);
       if (ArtRecorder.screenOn && vm.recorder != null) vm.recorder.onFrame(this);
     }
+    pace.turn(began, System.nanoTime(), before != frames);
     AppRestarts.check(vm);
   }
 

@@ -47,6 +47,45 @@ final class DexClass {
   volatile boolean ready;
   Throwable failure;
 
+  /** A method that every loaded subclass inherits. Compiled code which went straight to it asks first whether that still holds. */
+  static final class Sole {
+    boolean holds = true;
+  }
+  // Both are guarded by vm.hierarchy.
+  private List<DexClass> below;
+  private Map<MethodKey, Sole> soles;
+
+  /** Null when a loaded subclass declares the method too. */
+  Sole sole(MethodKey key) {
+    synchronized (vm.hierarchy) {
+      Sole known = soles == null ? null : soles.get(key);
+      if (known != null) return known;
+      if (declaredBelow(key)) return null;
+      if (soles == null) soles = new HashMap<>();
+      soles.put(key, known = new Sole());
+      return known;
+    }
+  }
+
+  private boolean declaredBelow(MethodKey key) {
+    if (below != null) for (DexClass c : below) if (c.methods.containsKey(key) || c.declaredBelow(key)) return true;
+    return false;
+  }
+
+  /** Tells the classes above of this one before anybody can have an instance of it. */
+  private void join() {
+    if (superclass == null) return;
+    synchronized (vm.hierarchy) {
+      if (superclass.below == null) superclass.below = new ArrayList<>(2);
+      superclass.below.add(this);
+      for (DexClass d = superclass; d != null; d = d.superclass) if (d.soles != null) d.soles.entrySet().removeIf(e -> {
+        if (!methods.containsKey(e.getKey())) return false;
+        e.getValue().holds = false;
+        return true;
+      });
+    }
+  }
+
   /** Method lookups by call site, for sites that see several classes. A slot is replaced on collision. */
   MethodLink.Cached[] lookups = new MethodLink.Cached[8];
   /** Types this class was found to be, and not to be, an instance of. TypeLink grows them. */
@@ -127,6 +166,7 @@ final class DexClass {
         || methods.containsKey(vm.equalsKey) || methods.containsKey(vm.hashKey)
         || methods.containsKey(vm.key("toString", "()Ljava/lang/String;"))
         || methods.containsKey(vm.key("compareTo", "(Ljava/lang/Object;)I"));
+    join();
   }
 
   /**

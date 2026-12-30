@@ -35,7 +35,11 @@ final class GuestStack {
     return r.frames;
   }
 
-  private final Map<String, DexMethod> compiled = new ConcurrentHashMap<>();
+  /** A compiled method (null where the interpreter's own frame stands for it), with those written into it. A frame's line number is one more than an index into them, or 0. */
+  private record Compiled(DexMethod method, List<Inlined> inlined) {}
+  /** A method in place of its call, and the number of the one that calls it there. */
+  record Inlined(DexMethod method, int from) {}
+  private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
   // JDK exceptions compare by identity. A guest object keeps its own copy.
   private static final String FRAMES = "\0frames"; // in Obj.fields, which only android.* types use
   private static void keep(Obj o, DexMethod[] frames) {
@@ -57,7 +61,7 @@ final class GuestStack {
     finally { f.depth = depth; }
   }
 
-  void compiled(Class<?> code, DexMethod m) { compiled.put(code.getName(), m); }
+  void compiled(Class<?> code, DexMethod m, List<Inlined> inlined) { compiled.put(code.getName(), new Compiled(m, List.copyOf(inlined))); }
 
   private DexMethod[] now() {
     Frames f = current();
@@ -93,8 +97,11 @@ final class GuestStack {
         while (!out.isEmpty() && REFLECTION.contains(out.get(out.size() - 1).getClassName())) out.remove(out.size() - 1);
         continue;
       }
-      DexMethod m = compiled.get(e.getClassName());
-      if (m != null) out.add(element(m));
+      Compiled m = compiled.get(e.getClassName());
+      if (m != null) {
+        for (int at = e.getLineNumber(); at > 0 && at <= m.inlined.size(); at = m.inlined.get(at - 1).from) out.add(element(m.inlined.get(at - 1).method));
+        if (m.method != null) out.add(element(m.method));
+      }
       else if (!e.getClassName().startsWith("dev.apksim.") && !e.getClassName().startsWith("java.lang.invoke.")) out.add(e);
     }
     return out.toArray(StackTraceElement[]::new);
