@@ -242,8 +242,10 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
 - On Apple Silicon, `--renderer auto` starts the window canvas in software. When live frames
   repeatedly take too long to draw, it prepares Metal in the background. Use `--renderer metal`
   to request GPU drawing immediately or `--renderer software` for the reference renderer.
-  The `renderer` control reports the active canvas and AGSL backends. A Metal failure falls back
-  to software. This switch does not select a GLES implementation.
+  The `renderer` control reports the canvas, AGSL and GLES backends. With `auto` or `metal`,
+  OpenGL ES can use ANGLE on Metal from the first context, independently of the window canvas.
+  Use `apksim gles install` or set `APKSIM_GLES_DIR` to the folder containing the two ANGLE libraries.
+  With `software` or without usable ANGLE libraries, new contexts use the CPU renderer.
 - The Java2D renderer handles layers, clips, every `PorterDuff` and `BlendMode`, path
   operations and effects, all bitmap configurations, gradients, bitmap and composed shaders, color filters, blurs,
   shadows, `RenderNode`, `RenderEffect` and `Picture`. PNG, JPEG, GIF and WebP decode, and WebP is written without
@@ -456,7 +458,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
   backed by `BiometricManager`, `BiometricPrompt`, `FingerprintManager` and `KeyguardManager`,
   configured with `--biometrics enrolled|auto` and driven with `biometrics` control or adb commands.
-- Java EGL10, EGL14 and translated ARM64 EGL use software rendering. The reported OpenGL ES
+- Java EGL10, EGL14 and translated ARM64 EGL share the selected GLES backend. The reported OpenGL ES
   version is 3.0. ES 2 and 3 contexts support a subset of the API. Pbuffers, windows and textures
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
   A native window can request a fixed buffer size. ART scales that buffer to the window.

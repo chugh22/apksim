@@ -5,6 +5,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Optional DEX interpreter
 
+`SoftwareEgl` owns context and surface lifetimes on both renderers. On macOS with JDK 22+
+`Angle` can draw into an ANGLE Metal pbuffer and read it back on swap. `gles.txt` describes
+function arguments for Java and translated ARM64 callers. The launcher grants the sandbox
+read access to the two selected libraries. An explicit library directory skips warm handoff.
+`GlesTest` compares eight scenes with software when ANGLE is available. Run it with the
+argument `open` in a fresh JVM to check fallback without loading ANGLE.
+
 The attached `WinRoot` also implements AttachedSurfaceControl. Rotation hints update before layout
 callbacks read the new dimensions. A non-modal panel watching outside touches gets one event on
 the initial press, even for a hole in its custom region.

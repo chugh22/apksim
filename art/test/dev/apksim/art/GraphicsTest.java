@@ -946,6 +946,6 @@ public final class GraphicsTest {
     surfaces();
     shadows();
     pictures();
-    System.out.println("ART software graphics checks passed");
+    System.out.println("ART graphics checks passed (" + Gles.status() + ")");
   }
 }

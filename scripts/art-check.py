@@ -56,6 +56,7 @@ def font_test_env(tmp):
 def test_jar(tmp):
     with zipfile.ZipFile(JAR) as jar:
         sqlite = "dev/apksim/art/Sqlite.class" in jar.namelist()
+        angle = sys.platform == "darwin" and "dev/apksim/art/Angle.class" in jar.namelist()
         for name in jar.namelist():
             check(name.startswith(("META-INF/", "dev/")), name)
             check("Translator" not in name and "robolectric" not in name, name)
@@ -77,6 +78,10 @@ def test_jar(tmp):
     tests += ["MediaSessionTest", "MediaSamplesTest", "MediaCodecParityTest", "AudioMediaParityTest"]
     tests.append("LooperTest")
     tests += ["FramePacingTest", "GpuTest"]
+    if angle:
+        tests.append("GlesTest")
+        subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
+                        "dev.apksim.art.GlesTest", "open"], check=True, timeout=90)
     tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "LauncherTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
     if os.environ.get("APKSIM_TEST_ART_WEBVIEW") == "1":
         tests.append("WebViewTest")
