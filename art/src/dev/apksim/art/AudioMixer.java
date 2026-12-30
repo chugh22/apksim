@@ -40,6 +40,7 @@ final class AudioMixer {
     double position;
     short[] clip;
     boolean started;
+    long since; // when it began to play: a mixer that catches up has none of its sound from before
     MacCodecs decoder;
 
     void clear() {
@@ -95,7 +96,7 @@ final class AudioMixer {
   private void activate(Voice v) {
     v.started = true;
     if (v.queue.isEmpty() || !enabled) return;
-    playing.add(v);
+    if (playing.add(v)) v.since = System.nanoTime();
     if (running) return;
     running = true;
     Thread worker = new Thread(this::mix, "apksim-audio-mixer");
@@ -111,6 +112,7 @@ final class AudioMixer {
       int idle = 0;
       while (true) {
         java.util.Arrays.fill(sum, 0);
+        boolean sound = false;
         synchronized (this) {
           if (playing.isEmpty()) {
             if (++idle > 12) return; // let CoreAudio drain its ring
@@ -118,10 +120,18 @@ final class AudioMixer {
             idle = 0;
             // When this block was due: several go out at once after a late wake.
             long micros = System.currentTimeMillis() * 1000L - Math.max(0, System.nanoTime() - next) / 1000;
-            playing.removeIf(v -> { v.mix(sum, micros); return v.queue.isEmpty(); });
+            long due = next;
+            boolean[] mixed = {false};
+            playing.removeIf(v -> {
+              if (due < v.since) return false;
+              mixed[0] = true;
+              v.mix(sum, micros);
+              return v.queue.isEmpty();
+            });
+            sound = mixed[0];
           }
         }
-        if (idle == 0) {
+        if (sound) {
           pcm.clear();
           for (int value : sum) pcm.putShort((short) Math.max(-32768, Math.min(32767, value)));
           Consumer<short[]> listener = tap;
@@ -133,8 +143,8 @@ final class AudioMixer {
           speaker.write(pcm);
         }
         // A busy machine wakes this thread late. Make up for it, or sound and the ends of clips fall ever further
-        // behind. The speaker's ring takes 100 ms at once.
-        next = Math.max(next + 10_000_000, System.nanoTime() - (audible ? 100_000_000 : 1_000_000_000));
+        // behind. The speaker's ring holds 100 ms: the ten blocks due from 90 ms ago to now.
+        next = Math.max(next + 10_000_000, System.nanoTime() - (audible ? 90_000_000 : 1_000_000_000));
         LockSupport.parkNanos(next - System.nanoTime());
       }
     } finally {

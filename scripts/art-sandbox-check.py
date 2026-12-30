@@ -223,6 +223,7 @@ def check_shell(b):
     # A home folder outside the usual places, so that no other rule can be the one that refuses.
     act = {"home-elsewhere": reads("/usr/share/dict/web2")}
     judge("HOME anywhere", b.shell(act, env={"HOME": "/usr/share/dict"}), b.shell(act, "--no-sandbox", env={"HOME": "/usr/share/dict"}))
+    check_shader_cache(b)
     # Nothing in the environment, and no saved option, turns it off.
     config = b.base / "config"
     b.file(config / "defaults.conf", b"--no-sandbox\n")
@@ -303,6 +304,28 @@ def check_shell(b):
     run = b.run("--data-slots", "alpha", apk=oversized, env={"APKSIM_SANDBOX_TEST": "echo started"})
     check(run.returncode == 2 and "oversized manifest" in run.stderr and "started" not in run.stdout, run.stderr)
     print("ok   the slot lookup enforces the manifest size limit")
+
+
+def check_shader_cache(b):
+    """Metal's compiled shaders of this java are writable, no other Java program's, and none with --renderer software."""
+    cache = Path(subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True, check=True).stdout.strip())
+    found = re.search(rb"<key>CFBundleIdentifier</key>\s*<string>([\w.-]+)</string>", (art_jdk.home() / "bin/java").resolve().read_bytes())
+    check(found, "this java has no identifier")
+    own = cache / found[1].decode() / "com.apple.metal"
+    other = cache / f"dev.apksim.sandboxcheck.{os.getpid()}.java"
+    name = f"apksim-sandboxcheck-{os.getpid()}"
+
+    def writes(folder):
+        return f"mkdir -p {q(folder)} && : > {q(folder / name)} && rm {q(folder / name)}"
+    acts = {"own": writes(own), "other-java": writes(other / "com.apple.metal"), "beside": writes(own.parent),
+            "folder": f"mkdir {q(cache / name)}.java && rmdir {q(cache / name)}.java",
+            "link": f"ln -s /tmp {q(own / name)} && rm {q(own / name)}"}
+    (other / "com.apple.metal").mkdir(parents=True)
+    try:
+        judge("Metal's shader cache", b.shell(acts), b.shell(acts, "--no-sandbox"), {"own"})
+        judge("Metal's shader cache with --renderer software", b.shell({"own": acts["own"]}, "--renderer", "software"), None)
+    finally:
+        shutil.rmtree(other)
 
 
 def check_outputs(b):
@@ -565,6 +588,8 @@ def check_standby(b, apk, cases, environment):
         run = b.run("--shot", b.link / "cold.png", env=warm.env)
         check(run.returncode == 0 and (b.link / "cold.png").exists() and alive(pid), run.stderr[-800:])
         check(warm.names("a")[0].exists(), "a cold launch took the standby")
+        run = b.run("--renderer", "software", env=warm.env)
+        check(run.returncode == 0 and alive(pid) and warm.names("a")[0].exists(), "a software launch took a standby that may write shaders")
     finally:
         # Refills wait up to 3 s before they claim their names.
         time.sleep(3.5)

@@ -66,6 +66,8 @@ final class ArtWearWidgets {
   private static final String RC_TEXT_DATA = "Landroidx/compose/remote/core/operations/TextData;";
   private static final String RC_INT_CONST = "Landroidx/compose/remote/core/types/IntegerConstant;";
   private static final String RC_COLOR_CONST = "Landroidx/compose/remote/core/operations/ColorConstant;";
+  private static final String RC_WIDTH_MOD = "Landroidx/compose/remote/core/operations/layout/modifiers/WidthModifierOperation;";
+  private static final String RC_HEIGHT_MOD = "Landroidx/compose/remote/core/operations/layout/modifiers/HeightModifierOperation;";
   private static final String RC_BG_MOD = "Landroidx/compose/remote/core/operations/layout/modifiers/BackgroundModifierOperation;";
   private static final String RC_CLICK_MOD = "Landroidx/compose/remote/core/operations/layout/ClickModifierOperation;";
   private static final String RC_HOST_ACTION = "Landroidx/compose/remote/core/operations/layout/modifiers/HostNamedActionOperation;";
@@ -227,6 +229,7 @@ final class ArtWearWidgets {
     final int lineIdx;
     final int firstChildLine;
     String pendingIntentKey;
+    boolean fillsWidth, fillsHeight;
 
     ComponentFrame(String type, int lineIdx, int firstChildLine) {
       this.type = type;
@@ -524,6 +527,8 @@ final class ArtWearWidgets {
       // Pass 2: walk operations in order with a component stack; extract background color, text lines with
       // document text colors, and click actions on both text nodes and enclosing clickable containers.
       Color foundBg = null;
+      ComponentFrame card = null;
+      int cardLines = 0;
       Deque<ComponentFrame> stack = new ArrayDeque<>();
       stack.push(new ComponentFrame("<root>", -1, 0));
       for (Obj op : ops) {
@@ -555,21 +560,32 @@ final class ArtWearWidgets {
               if (owner.lineIdx >= 0) {
                 lines.get(owner.lineIdx).pendingIntentKey = key;
               } else {
-                if (containerPendingIntentKey == null && isCardWideContainer(stack, owner)) {
-                  containerPendingIntentKey = key;
-                }
                 for (int i = owner.firstChildLine; i < lines.size(); i++) {
                   if (lines.get(i).pendingIntentKey == null) lines.get(i).pendingIntentKey = key;
                 }
               }
             }
           }
+        } else if (RC_WIDTH_MOD.equals(t) || RC_HEIGHT_MOD.equals(t)) {
+          ComponentFrame owner = nearestComponentFrame(stack);
+          if (owner != null && (int) vm.call(op, "isFill", "()Z") != 0) {
+            if (RC_WIDTH_MOD.equals(t)) owner.fillsWidth = true;
+            else owner.fillsHeight = true;
+          }
         } else if (RC_CONTAINER_END.equals(t)) {
-          if (stack.size() > 1) stack.pop();
+          if (stack.size() > 1) {
+            ComponentFrame closed = stack.pop();
+            if (closed.pendingIntentKey != null && closed.lineIdx < 0 && closed.fillsWidth && closed.fillsHeight && closed.firstChildLine == 0) {
+              card = closed;
+              cardLines = lines.size();
+            }
+          }
         } else if (isContainerOp(t)) {
           stack.push(new ComponentFrame(t, -1, lines.size()));
         }
       }
+      // Its click takes the whole card: a layout that fills it and has all of its text.
+      if (card != null && cardLines == lines.size()) containerPendingIntentKey = card.pendingIntentKey;
       if (foundBg != null) bgColor = foundBg;
     }
 
@@ -578,15 +594,6 @@ final class ArtWearWidgets {
         if (!RC_CLICK_MOD.equals(f.type)) return f;
       }
       return null;
-    }
-
-    /**
-     * Whether OWNER is the widget's outermost layout, whose click takes the whole card. Glance's document puts two boxes
-     * around it. The other frames on the stack (contents, component values) have no place of their own.
-     */
-    private static boolean isCardWideContainer(Deque<ComponentFrame> stack, ComponentFrame owner) {
-      long layouts = stack.stream().filter(f -> f != owner && f.type.contains("/layout/managers/")).count();
-      return layouts <= 2;
     }
 
     private static String nearestClickKey(Deque<ComponentFrame> stack) {

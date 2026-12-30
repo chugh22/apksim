@@ -243,13 +243,19 @@ art_sandbox() {
   [[ -z "$rec" || -n "$control" ]] || rw="$rw
 (allow file-write* (require-all (regex #\"([.]apkrec|/[.]apksim-rec-[^/]+[.]tmp)\$\") (vnode-type REGULAR-FILE) (subpath \"$state/screenshots\")))"
   # Metal's compiled shaders. Without them each launch compiles ANGLE's library again: seconds. macOS keeps them by the
-  # program's identifier, which has "java" in it for every JDK. Files and folders only, no links. Not for --renderer software, which opens no GPU.
-  local ucache=""
-  [[ "${ART_RENDERER:-}" == software ]] || ucache="$(/usr/bin/getconf DARWIN_USER_CACHE_DIR 2>/dev/null)" || ucache=""
+  # identifier inside the program, here java's, so only that folder is writable. Files and folders only, no links. Not for
+  # --renderer software, which opens no GPU. Without an identifier the launch goes on, with slow shaders.
+  local ucache="" program=""
+  if [[ "${ART_RENDERER:-}" != software ]]; then
+    ucache="$(/usr/bin/getconf DARWIN_USER_CACHE_DIR 2>/dev/null)" || ucache=""
+    program="$(LC_ALL=C /usr/bin/grep -aA1 -m1 '<key>CFBundleIdentifier</key>' "$java" 2>/dev/null)" || program=""
+    program="${program##*<string>}"; program="${program%%</string>*}"
+  fi
   ucache="${ucache%/}"
-  [[ "$ucache" != /var/folders/* || "$ucache" == *[\"\\]* ]] || rw="$rw
-(allow file-write* (require-all (regex #\"^/private/var/folders/[^/]+/[^/]+/C/([^/]*java[^/]*|[^/]*java[^/]*/com[.]apple[.]metal(/.*)?)\$\")
-  (subpath \"/private$ucache\") (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))"
+  [[ "$ucache" != /var/folders/* || "$ucache" == *[\"\\]* || -z "$program" || "$program" == .* || "$program" == *[!A-Za-z0-9._-]* ]] || rw="$rw
+(allow file-write-create (require-all (literal \"/private$ucache/$program\") (vnode-type DIRECTORY)))
+(allow file-write* (require-all (subpath \"/private$ucache/$program/com.apple.metal\")
+  (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))"
   # WebKit compiles the rules that keep a page offline in the user's temporary folder, whatever TMPDIR says.
   [[ -z "$ART_WEBVIEW" ]] || rw="$rw
 (allow file-read* file-write* (require-all (vnode-type REGULAR-FILE)

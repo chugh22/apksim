@@ -181,22 +181,24 @@ class NestedCardWidget : GlanceWearWidget() {
       {}
     }
     return WearWidgetDocument(background = bg) {
-      RemoteColumn(
-        RemoteModifier.fillMaxSize().clickable(rememberPendingIntentAction { ctx ->
-          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, NestedCardWidgetReceiver::class.java).putExtra("which", "card"), PendingIntent.FLAG_IMMUTABLE)
-        }),
-        horizontalAlignment = RemoteAlignment.CenterHorizontally,
-      ) {
-        RemoteText(label.rs, color = Color(0xFF102030).rc, fontSize = 14.rsp, maxLines = 1)
-        RemoteText(
-          innerLabel.rs,
-          RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
-            PendingIntent.getBroadcast(ctx, 2, Intent(ctx, NestedCardWidgetReceiver::class.java).putExtra("which", "inner"), PendingIntent.FLAG_IMMUTABLE)
+      RemoteBox(RemoteModifier.fillMaxSize()) {
+        RemoteColumn(
+          RemoteModifier.fillMaxSize().clickable(rememberPendingIntentAction { ctx ->
+            PendingIntent.getBroadcast(ctx, 1, Intent(ctx, NestedCardWidgetReceiver::class.java).putExtra("which", "card"), PendingIntent.FLAG_IMMUTABLE)
           }),
-          color = Color(0xFF102030).rc,
-          fontSize = 12.rsp,
-          maxLines = 1,
-        )
+          horizontalAlignment = RemoteAlignment.CenterHorizontally,
+        ) {
+          RemoteText(label.rs, color = Color(0xFF102030).rc, fontSize = 14.rsp, maxLines = 1)
+          RemoteText(
+            innerLabel.rs,
+            RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
+              PendingIntent.getBroadcast(ctx, 2, Intent(ctx, NestedCardWidgetReceiver::class.java).putExtra("which", "inner"), PendingIntent.FLAG_IMMUTABLE)
+            }),
+            color = Color(0xFF102030).rc,
+            fontSize = 12.rsp,
+            maxLines = 1,
+          )
+        }
       }
     }
   }

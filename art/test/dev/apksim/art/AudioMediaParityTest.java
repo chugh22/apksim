@@ -479,6 +479,47 @@ public final class AudioMediaParityTest {
     try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
     stalledPlayer(vm, path, tone.length, 2100);
     lateMixer(vm, path);
+    lateStart(vm);
+  }
+
+  /** A clip that begins while the mixer is behind has no sound in the blocks that the mixer makes up for. */
+  private static void lateStart(Vm vm) throws Exception {
+    Object[] players = new Object[2];
+    for (int i = 0; i < 2; i++) {
+      short[] pcm = new short[i == 0 ? 96000 : 24000];
+      if (i == 1) for (int j = 0; j < pcm.length; j++) pcm[j] = Microphone.synthetic(j);
+      byte[] data = wavOf(48000, 1, pcm);
+      String path = vm.storage.tempDir() + "/start" + i + ".wav";
+      try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
+      players[i] = vm.construct(PLAYER);
+      vm.call(players[i], "setDataSource", "(Ljava/lang/String;)V", path);
+      vm.call(players[i], "prepare", "()V");
+    }
+    int[] blocks = {0};
+    var held = new java.util.concurrent.CountDownLatch(1);
+    var first = new java.util.concurrent.atomic.AtomicLong();
+    var last = new java.util.concurrent.atomic.AtomicLong();
+    AudioMixer.of(vm).tap = pcm -> {
+      for (short sample : pcm) if (sample != 0) { first.compareAndSet(0, System.nanoTime()); last.set(System.nanoTime()); break; }
+      if (++blocks[0] == 10) {
+        held.countDown();
+        java.util.concurrent.locks.LockSupport.parkNanos(700_000_000);
+      }
+    };
+    try {
+      vm.call(players[0], "start", "()V");
+      check(held.await(5, java.util.concurrent.TimeUnit.SECONDS), "no silence was mixed");
+      Thread.sleep(500);
+      vm.call(players[1], "start", "()V");
+      Thread.sleep(1200);
+      long span = (last.get() - first.get()) / 1_000_000;
+      System.out.println("a 500 ms clip begun behind a late mixer sounded for " + span + " ms");
+      // About 300: the mixer woke 200 ms after the start and makes up for those.
+      check(span >= 200 && span < 900, "a 500 ms clip begun behind a late mixer sounded for " + span + " ms");
+    } finally {
+      for (Object player : players) vm.call(player, "release", "()V");
+      AudioMixer.of(vm).tap = null;
+    }
   }
 
   /** A busy machine wakes the mixer's thread late again and again. The clip must still end on time. */

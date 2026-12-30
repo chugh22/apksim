@@ -56,7 +56,9 @@ extractor in order. The queue targets 1.25 seconds at normal speed or 262,144 fr
 comes first. Only a seek drops earlier PCM. When a guest callback runs late, real-time completion
 and looping wait for the remaining audio to drain. Virtual clocks still complete at guest time.
 `AudioMediaParityTest` stalls the guest looper past the end of a short AAC clip and a WAV longer
-than the queue. Only the mixer thread opens, writes and releases
+than the queue. The mixer makes a 10 ms block at a time and makes up for late wakes, up to 90 ms on a speaker (its ring holds
+100 ms) and 1 s in silence. A voice has no sound in blocks that were due before it began, or began again after a seek.
+Listeners get the time a block was due. `lateMixer` in the same test holds the thread back. Only the mixer thread opens, writes and releases
 the CoreAudio output in `libsimaudio`. A test tap sees the mixed 48 kHz stereo PCM before output
 even when headless. Missing speakers leave the guest clocks running. Playback rate uses nearest
 sample resampling, without pitch correction. Ogg support is Opus only. MP3 and ADTS frame offsets
