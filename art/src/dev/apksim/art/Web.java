@@ -1925,6 +1925,17 @@ final class Web extends Box.Absolute {
         peer, request(reqUrl, "GET", 0, null), resp);
   }
 
+  /** Whether the app has an onReceivedIcon of its own. */
+  boolean takesIcons() {
+    Obj to = chrome;
+    if (to == null) return false;
+    String name = "onReceivedIcon", desc = "(" + WEB + "Landroid/graphics/Bitmap;)V";
+    if (to.data instanceof Dynamic.Target t && t.matches(name + desc)) return true;
+    DexClass c = vm.definition(to.type);
+    DexMethod m = c == null ? null : c.select(null, vm.key(name, desc));
+    return m != null && !m.owner.type.equals("Landroid/webkit/WebChromeClient;"); // the kit's, which does nothing
+  }
+
   void icon(Obj bitmap) {
     icon = bitmap;
     if (chrome != null && !destroyed) vm.call(chrome, "onReceivedIcon", "(" + WEB + "Landroid/graphics/Bitmap;)V", peer, bitmap);

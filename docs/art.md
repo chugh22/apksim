@@ -530,7 +530,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   For `loadDataWithBaseURL`, `doUpdateVisitedHistory` receives the history URL (normally
   `about:blank`), while `onPageCommitVisible` receives the base URL. Resources served from
   APK assets still produce `onLoadResource` callbacks. Page favicons are delivered
-  to `WebChromeClient.onReceivedIcon` and `getFavicon()`. `WebChromeClient.onJsAlert`, `onJsConfirm` and
+  to `WebChromeClient.onReceivedIcon` and `getFavicon()`. One on the web is requested only if the app has an
+  `onReceivedIcon` of its own, while a device asks every site for `/favicon.ico`. `WebChromeClient.onJsAlert`, `onJsConfirm` and
   `onJsPrompt` receive JS dialog callbacks with `JsResult`/`JsPromptResult` and fall back to cancelling when
   unhandled so WebKit never hangs. `androidx.webkit` `MULTI_PROFILE` (`ProfileStore`, per-profile `CookieManager`,
   `WebStorage.deleteAllData()`, `GeolocationPermissions`, `ServiceWorkerController`, and per-profile proxy

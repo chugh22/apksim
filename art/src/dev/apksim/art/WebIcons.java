@@ -20,8 +20,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Page favicon discovery, fetching, caching, and delivery for ART WebView, mirroring runtime's PageIcons.
+ * Page favicon discovery, fetching, caching, and delivery for ART WebView.
  * Discovers head {@code <link rel=icon>} entries (last first, up to 16) or falls back to {@code /favicon.ico},
+ * for an app with an {@code onReceivedIcon} of its own (one in a {@code data:} address is there for any),
  * delivers decoded guest Bitmaps to {@code WebChromeClient.onReceivedIcon}, and respects mixed-content,
  * {@code blockNetworkLoads}, 404 suppression, and explicit {@code Cache-Control: public, max-age=...} caching.
  */
@@ -85,7 +86,8 @@ final class WebIcons {
       if (links == null || links.isEmpty()) return;
       String[] all = links.split("\n");
       if (all.length < 2) return;
-      boolean allowHttpFetch = view.asks() || Mac.artTasks() && Mac.online();
+      // A request nobody waits for would still be one that the app hears of, and its server.
+      boolean allowHttpFetch = view.takesIcons() && (view.asks() || Mac.artTasks() && Mac.online());
       for (int i = 1; i < all.length && i <= 16; i++) {
         String iconUrl = all[i];
         if (iconUrl.regionMatches(true, 0, "data:", 0, 5)) {

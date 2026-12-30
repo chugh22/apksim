@@ -856,6 +856,7 @@ public final class WebViewTest {
       webMessageJsAndTransfer();
       jsDialogs();
       dataUriIcon();
+      siteIcon();
       serviceWorkers();
       defaultContractCallbacks();
       blobHistoryBack();
@@ -930,6 +931,41 @@ public final class WebViewTest {
     confirmYes[0] = false;
     expect("false", eval("confirm('delete?')"));
     expect("\"reply:alice\"", eval("prompt('name?', 'alice')"));
+    web.setWebChromeClient(null);
+  }
+
+  /** A site is asked for its icon only by an app that takes icons. */
+  private void siteIcon() throws Exception {
+    Obj taking = vm.valueObject("Landroid/webkit/WebChromeClient;"), plain = vm.valueObject("Landroid/webkit/WebChromeClient;");
+    taking.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onReceivedIcon("); }
+      @Override public Object call(Vm guest, String key, Object[] words) { return null; }
+    };
+    java.util.List<String> asked = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    boolean[] finished = {false};
+    Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
+    client.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onPageFinished(") || key.startsWith("shouldInterceptRequest("); }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        if (key.startsWith("onPageFinished(")) finished[0] = true;
+        else asked.add(words[2] instanceof Obj o ? String.valueOf(vm.call((Obj) vm.call(o, "getUrl", "()Landroid/net/Uri;"), "toString", "()Ljava/lang/String;")) : "" + words[2]);
+        return null;
+      }
+    };
+    web.setWebViewClient(client);
+    for (Obj chrome : new Obj[]{plain, taking}) {
+      asked.clear();
+      finished[0] = false;
+      web.setWebChromeClient(chrome);
+      web.loadDataWithBaseURL("https://site.example.test/", "<p>page</p>", "text/html", "utf-8", null);
+      until(() -> finished[0], "the page finished");
+      if (chrome == taking) until(() -> asked.contains("https://site.example.test/favicon.ico"), "the icon asked for");
+      else {
+        settle();
+        if (asked.stream().anyMatch(u -> u.endsWith("favicon.ico"))) throw new AssertionError("an icon nobody takes: " + asked);
+      }
+    }
+    web.setWebViewClient(null);
     web.setWebChromeClient(null);
   }
 
