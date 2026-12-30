@@ -382,6 +382,12 @@ public final class GlesTest {
   }
 
   public static void main(String[] args) throws Exception {
+    // Simulate ANGLE holding its initialization lock as the main thread answers "renderer".
+    var status = new java.util.concurrent.FutureTask<>(Gpu::status);
+    synchronized (Gles.class) {
+      new Thread(status, "apksim-renderer-query").start();
+      check(status.get(2, java.util.concurrent.TimeUnit.SECONDS).contains("gles="), "renderer while initializing");
+    }
     if (args.length > 0) { lost(args[0]); System.out.println("GlesTest OK (software after " + args[0] + ")"); return; }
     if (Gles.library() == null) { System.out.println("GlesTest OK (no ANGLE libraries here: OpenGL ES on the GPU was not checked)"); return; }
     for (String s : new String[]{"clear", "triangle", "indices", "blend", "stencil", "cull", "texture", "depth"}) compare(s);

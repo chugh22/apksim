@@ -41,7 +41,8 @@ abstract class Gles {
 
   private static Gles found;
   private static boolean looked;
-  private static String why = "not used yet";
+  // The control thread must never wait on the EGL initialization lock to report progress.
+  private static volatile String report;
 
   /** The GPU's OpenGL ES, or null. The first context looks for it. */
   static Gles get() {
@@ -49,13 +50,15 @@ abstract class Gles {
     synchronized (Gles.class) {
       if (looked) return found;
       looked = true;
+      report = "gles=initializing";
       try {
         found = opened = (Gles) Class.forName("dev.apksim.art.Angle").getDeclaredConstructor().newInstance();
-        why = null;
+        report = "gles=metal glesDevice=" + found.name().replace(' ', '_');
         System.err.println("[apksim] art: OpenGL ES on " + found.name());
       } catch (ReflectiveOperationException | LinkageError e) {
         Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
-        why = cause instanceof ClassNotFoundException ? "built without a JDK 22 or newer" : String.valueOf(cause.getMessage());
+        String why = cause instanceof ClassNotFoundException ? "built without a JDK 22 or newer" : String.valueOf(cause.getMessage());
+        report = "gles=software glesReason=" + why.replace(' ', '_');
         System.err.println("[apksim] art: OpenGL ES in software: " + why);
       }
       return found;
@@ -70,7 +73,7 @@ abstract class Gles {
     if (found == null) return;
     System.err.println("[apksim] art: OpenGL ES on the GPU failed, new contexts are in software: " + reason);
     found = null;
-    why = reason;
+    report = "gles=software glesReason=" + reason.replace(' ', '_');
   }
 
   private static Set<String> table;
@@ -92,9 +95,10 @@ abstract class Gles {
     } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
   }
 
-  static synchronized String status() {
-    return found != null ? "gles=metal glesDevice=" + found.name().replace(' ', '_')
-        : "gles=" + (looked || Gpu.chosen() == Gpu.Renderer.SOFTWARE ? "software" : "auto") + (looked ? " glesReason=" + why.replace(' ', '_') : "");
+  static String status() {
+    String status = report;
+    if (status != null) return status;
+    return Gpu.chosen() == Gpu.Renderer.SOFTWARE ? "gles=software" : "gles=auto";
   }
 
   /** The folder with ANGLE's two libraries, or null: the places that scripts/gles.sh and dev.apksim.gl.Gl look in. */

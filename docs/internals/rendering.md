@@ -10,7 +10,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 function arguments for Java and translated ARM64 callers. The launcher grants the sandbox
 read access to the two selected libraries. An explicit library directory skips warm handoff.
 `GlesTest` compares eight scenes with software when ANGLE is available. Run it with the
-argument `open` in a fresh JVM to check fallback without loading ANGLE.
+argument `open` in a fresh JVM to check fallback without loading ANGLE. The `renderer` command
+reads a published status string while ANGLE initializes. Waiting for its initialization lock on
+the app thread tripped the five-second watchdog in a packaged GL frame fixture.
 
 The attached `WinRoot` also implements AttachedSurfaceControl. Rotation hints update before layout
 callbacks read the new dimensions. A non-modal panel watching outside touches gets one event on
