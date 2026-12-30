@@ -878,7 +878,7 @@ final class Angle extends Gles {
     private long pointer(Fn f, long[] v, Ptr p) {
       int at = v.length - 1, buffer = state(0x8894), index = (int) v[0];
       // An attribute remembers the current offset but shares the bytes until draw time.
-      if (p instanceof JavaPtr j && j.data instanceof Buffer b) p = new JavaPtr(b.duplicate(), 0);
+      if (p instanceof JavaPtr j && j.data instanceof Buffer b) p = new JavaPtr(b.duplicate().limit(b.capacity()), 0);
       Client c = buffer != 0 || p == null || p.offset() ? null
           : new Client((int) v[1], (int) v[2], (int) v[at - 1], p, at == 4, at == 5 && v[3] != 0);
       v[at] = buffer != 0 ? p == null ? 0 : p.value() : 0;

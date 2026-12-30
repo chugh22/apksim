@@ -963,8 +963,9 @@ final class SoftwareTriangles implements Gles.Target {
           } else {
             if (type != 0x1406 || stride % 4 != 0) return Platform.MISSING;
             FloatBuffer values;
-            if (a[5] instanceof FloatBuffer f) values = f.duplicate();
-            else if (a[5] instanceof ByteBuffer b) values = b.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer();
+            // Attribute pointers survive refills. Preserve the offset and the allocation's bounds.
+            if (a[5] instanceof FloatBuffer f) values = f.duplicate().limit(f.capacity());
+            else if (a[5] instanceof ByteBuffer b) values = b.duplicate().limit(b.capacity()).order(ByteOrder.nativeOrder()).asFloatBuffer();
             else return Platform.MISSING;
             currentVao.arrays[index] = new Array(values, size, stride == 0 ? size : stride / 4);
           }

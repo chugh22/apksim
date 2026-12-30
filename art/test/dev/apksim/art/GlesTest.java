@@ -170,8 +170,13 @@ public final class GlesTest {
         gl("glEnableVertexAttribArray", uv);
         if (name.equals("interleaved")) {
           gl("glBindBuffer", 0x8892, 0);
+          // Set both pointers while only one vertex is present, then refill the same allocation.
+          float[] all = new float[vertices.remaining()];
+          vertices.duplicate().get(all);
+          vertices.limit(5);
           gl("glVertexAttribPointer", at, 3, 0x1406, 0, 20, vertices.position(0));
           gl("glVertexAttribPointer", uv, 2, 0x1406, 0, 20, vertices.position(3));
+          vertices.clear().put(all).flip();
           vertices.position(vertices.limit());
         } else {
           gl("glVertexAttribPointer", at, 3, 0x1406, 0, 20, 0);
