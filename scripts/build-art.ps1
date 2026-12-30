@@ -84,7 +84,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Storing the emoji font failed.' }
   # Do not put the service plugin adapter on the interpreter's class path.
   $adapter = Join-Path $scratch 'adapter'
-  $pluginSources = foreach ($dir in 'art/plugin', 'runtime/src/main/java/dev/apksim/plugin') {
+  $pluginSources = foreach ($dir in 'art/plugin', 'runtime/src/main/java/dev/apksim/plugin', 'art/kit/src/org/json') {
     Get-ChildItem -LiteralPath (Join-Path $root $dir) -Recurse -Filter '*.java' -File | Select-Object -ExpandProperty FullName
   }
   & $javac --release 17 -encoding UTF-8 -cp $classes -d $adapter @pluginSources

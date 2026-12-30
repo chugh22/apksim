@@ -982,6 +982,9 @@ jobs:
           art/kit/build.sh --check
           scripts/build-art.sh
           python3 scripts/art-check.py
+      - name: ART audio through the JVM client
+        if: ${{ !cancelled() }}
+        run: scripts/client-check.sh --art-audio
       - uses: actions/download-artifact@v4
         if: ${{ !cancelled() }}
         with:

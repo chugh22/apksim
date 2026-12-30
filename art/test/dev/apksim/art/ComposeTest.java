@@ -161,10 +161,11 @@ public final class ComposeTest {
       var frame = f.render();
       if (frame.getWidth() != f.width || frame.getHeight() != f.height) throw new AssertionError("Frame size");
       frame.flush();
-      f.launch(manifest.activity("FaultsActivity"));
+      // A first layout under load can outlast the fixture's default 100 ms delay.
+      input(f, "open apksim://faults?load=1500");
       check(f, "Panel label", "Loading trips", "count: 0", "saved: 0");
       input(f, "tap-text Add to count", "tap-text Add to saved");
-      check(f, "count: 1", "saved: 1");
+      check(f, "count: 1", "saved: 1", "Trips loaded", "!Loading trips");
       input(f, "recreate");
       check(f, "count: 0", "saved: 1");
       f.launch(manifest.activity("InteropActivity"));
