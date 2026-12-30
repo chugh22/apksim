@@ -555,7 +555,9 @@ final class ArtWearWidgets {
               if (owner.lineIdx >= 0) {
                 lines.get(owner.lineIdx).pendingIntentKey = key;
               } else {
-                if (containerPendingIntentKey == null) containerPendingIntentKey = key;
+                if (containerPendingIntentKey == null && isCardWideContainer(stack, owner)) {
+                  containerPendingIntentKey = key;
+                }
                 for (int i = owner.firstChildLine; i < lines.size(); i++) {
                   if (lines.get(i).pendingIntentKey == null) lines.get(i).pendingIntentKey = key;
                 }
@@ -576,6 +578,20 @@ final class ArtWearWidgets {
         if (!RC_CLICK_MOD.equals(f.type)) return f;
       }
       return null;
+    }
+
+    /** True only for a root/card-wide container (at most one wrapper layout below it, with no prior text lines). */
+    private static boolean isCardWideContainer(Deque<ComponentFrame> stack, ComponentFrame owner) {
+      if (owner.firstChildLine > 0) return false;
+      boolean pastOwner = false;
+      int layoutAncestors = 0;
+      for (ComponentFrame f : stack) {
+        if (f == owner) { pastOwner = true; continue; }
+        if (!pastOwner) continue;
+        if ("<root>".equals(f.type) || RC_CLICK_MOD.equals(f.type) || f.type.contains("RootLayoutComponent")) continue;
+        layoutAncestors++;
+      }
+      return layoutAncestors <= 1;
     }
 
     private static String nearestClickKey(Deque<ComponentFrame> stack) {
@@ -711,17 +727,19 @@ final class ArtWearWidgets {
         return;
       }
       computeLineBounds(w, h);
-      for (WidgetLine line : lines) {
-        boolean clickable = line.pendingIntentKey != null;
-        Runnable tap = clickable ? () -> onClick(line.pendingIntentKey) : null;
-        items.add(new ArtLauncher.Item(line.x1, line.y1, line.x2, line.y2,
-            line.text, line.text, clickable, false, false, false, tap, null));
-      }
+      // Add card-wide hit target BEFORE line items because ArtLauncher.tap hit-tests last-to-first,
+      // so inner buttons and clickable text lines always take precedence over the enclosing card.
       if (containerPendingIntentKey != null) {
         int[] rect = containerRect(w, h);
         String key = containerPendingIntentKey;
         items.add(new ArtLauncher.Item(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3],
             "", serviceName, true, false, false, false, () -> onClick(key), null));
+      }
+      for (WidgetLine line : lines) {
+        boolean clickable = line.pendingIntentKey != null;
+        Runnable tap = clickable ? () -> onClick(line.pendingIntentKey) : null;
+        items.add(new ArtLauncher.Item(line.x1, line.y1, line.x2, line.y2,
+            line.text, line.text, clickable, false, false, false, tap, null));
       }
     }
 

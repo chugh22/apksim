@@ -99,7 +99,7 @@ final class ArtWearWatchFaces {
   private int generation;
   private int styleSeq;
   private int styleVersion;
-  private boolean systemRefreshScheduled;
+  private int systemRefreshGen = -1;
   private final Map<String, String> lastSystemValues = new LinkedHashMap<>();
   private String instanceId = "apksim-face";
   private GuestSurface faceSurface;
@@ -557,13 +557,16 @@ final class ArtWearWatchFaces {
   }
 
   private void scheduleSystemComplicationRefresh(int gen) {
-    if (systemRefreshScheduled || gen != generation || interactiveFace == null) return;
+    if (systemRefreshGen == gen || gen != generation || interactiveFace == null) return;
     boolean hasSystem = slots.values().stream().anyMatch(s -> s.system != null);
     if (!hasSystem) return;
-    systemRefreshScheduled = true;
+    systemRefreshGen = gen;
     fw.loopers.postMain(() -> {
-      systemRefreshScheduled = false;
-      if (gen != generation || interactiveFace == null) return;
+      if (gen != generation || interactiveFace == null) {
+        if (systemRefreshGen == gen) systemRefreshGen = -1;
+        return;
+      }
+      systemRefreshGen = -1;
       ArtWearComplications comps = ArtWearComplications.of(vm);
       boolean changed = false;
       for (var e : slots.entrySet()) {
@@ -580,6 +583,12 @@ final class ArtWearWatchFaces {
       }
       scheduleSystemComplicationRefresh(gen);
     }, 1000);
+  }
+
+  /** Builds the guest {@code ComplicationData} currently bound to {@code slotId} (package-private for tests). */
+  Obj complicationDataForSlot(String slotId) {
+    SlotBinding b = slots.get(slotId);
+    return b == null ? null : buildComplicationData(b, ArtWearComplications.of(vm));
   }
 
   private Obj buildComplicationData(SlotBinding binding, ArtWearComplications comps) {
@@ -615,15 +624,27 @@ final class ArtWearWatchFaces {
       if ("RANGED_VALUE".equals(type)) {
         Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 5 /* TYPE_RANGED_VALUE */);
         float val = binding.system == ArtWearComplications.SystemSource.BATTERY ? 100f : 0f;
-        vm.call(b, "setMinValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(0f));
-        vm.call(b, "setMaxValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(100f));
-        vm.call(b, "setValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(val));
+        vm.call(b, "setRangedMinValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(0f));
+        vm.call(b, "setRangedMaxValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(100f));
+        vm.call(b, "setRangedValue", "(Ljava/lang/Float;)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.valueOf(val));
         vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
         return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
       }
       if ("LONG_TEXT".equals(type)) {
         Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 4 /* TYPE_LONG_TEXT */);
         vm.call(b, "setLongText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
+        return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
+      }
+      if ("ICON".equals(type)) {
+        Obj cfg = (Obj) vm.callStatic("Landroid/graphics/Bitmap$Config;", "valueOf",
+            "(Ljava/lang/String;)Landroid/graphics/Bitmap$Config;", "ARGB_8888");
+        Obj bmp = (Obj) vm.callStatic("Landroid/graphics/Bitmap;", "createBitmap",
+            "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", 24, 24, cfg);
+        Obj icon = (Obj) vm.callStatic("Landroid/graphics/drawable/Icon;", "createWithBitmap",
+            "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;", bmp);
+        Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 6 /* TYPE_ICON */);
+        vm.call(b, "setIcon", "(Landroid/graphics/drawable/Icon;)Landroid/support/wearable/complications/ComplicationData$Builder;", icon);
+        vm.call(b, "setContentDescription", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
         return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
       }
       Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 3 /* TYPE_SHORT_TEXT */);
@@ -863,6 +884,7 @@ final class ArtWearWatchFaces {
 
   private void unbindService() {
     generation++;
+    systemRefreshGen = -1;
     Obj prevFace = interactiveFace;
     interactiveFace = null;
     if (prevFace != null) {

@@ -442,6 +442,16 @@ public final class LauncherTest {
     throw new AssertionError("timed out waiting for: " + what);
   }
 
+  private static int regionHash(BufferedImage img, int x1, int y1, int x2, int y2) {
+    int h = 1;
+    for (int y = y1; y <= y2; y++) {
+      for (int x = x1; x <= x2; x++) {
+        h = 31 * h + (img.getRGB(x, y) & 0xFFFFFF);
+      }
+    }
+    return h;
+  }
+
   private static void testPlainFaceCanvasPixels() throws Exception {
     if (!java.nio.file.Files.isRegularFile(WATCHFACE_APK)) return;
     Apk apk = Apk.read(WATCHFACE_APK);
@@ -499,15 +509,45 @@ public final class LauncherTest {
         return box == 0xFFFFFF;
       }, "PlainFace complication box white pixel");
 
-      // System complication refresh (time advances after clockOffset bump) and ranged battery type
+      // System complication refresh: assert actual drawn pixels inside slot 100 change when time advances
       vm.clockOffset = Instant.parse("2030-03-04T09:41:00Z").toEpochMilli() - System.currentTimeMillis();
       check(vm.framework.command("watchface set 100 time").startsWith("ok "), "set slot 100 time");
-      String t0 = vm.framework.command("watchface status");
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int box = img.getRGB(140, 340) & 0xFFFFFF;
+        Scratch.done(img);
+        return box == 0xFFFFFF;
+      }, "PlainFace time complication box drawn");
+      BufferedImage t0Img = vm.framework.render();
+      int slotHash0 = regionHash(t0Img, 95, 300, 200, 380);
+      Scratch.done(t0Img);
       vm.clockOffset += 60_000L;
-      waitUntil(vm.framework, 3000, () -> !vm.framework.command("watchface status").equals(t0), "system time complication refresh");
-      check(vm.framework.command("watchface set 101 battery RANGED_VALUE").startsWith("ok "), "set slot 101 battery RANGED_VALUE");
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int h = regionHash(img, 95, 300, 200, 380);
+        Scratch.done(img);
+        return h != slotHash0;
+      }, "PlainFace slot 100 pixels must update on system time refresh");
 
-      // Off-screen restart (ambient burnin while on Apps) must not mark the restarted engine visible until returning to face
+      // Direct ComplicationData type assertions for RANGED_VALUE and ICON
+      check(vm.framework.command("watchface set 101 battery RANGED_VALUE").startsWith("ok "), "set slot 101 battery RANGED_VALUE");
+      Obj rangedData = ArtWearWatchFaces.of(vm).complicationDataForSlot("101");
+      check(rangedData != null, "ranged ComplicationData non-null");
+      expect(5, vm.call(rangedData, "getType", "()I"));
+      Object valBits = vm.call(rangedData, "getRangedValue", "()F");
+      float val = valBits instanceof Float f ? f : Float.intBitsToFloat((int) valBits);
+      expect(100.0f, val);
+
+      check(vm.framework.command("watchface set 101 battery ICON").startsWith("ok "), "set slot 101 battery ICON");
+      Obj iconData = ArtWearWatchFaces.of(vm).complicationDataForSlot("101");
+      check(iconData != null, "icon ComplicationData non-null");
+      expect(6, vm.call(iconData, "getType", "()I"));
+      check(vm.call(iconData, "getIcon", "()Landroid/graphics/drawable/Icon;") != null, "TYPE_ICON has non-null Icon");
+      // Restore slot 101 to a type supported by PlainFace (SHORT_TEXT) before restart test
+      check(vm.framework.command("watchface set 101 battery SHORT_TEXT").startsWith("ok "), "set slot 101 battery SHORT_TEXT");
+
+      // Off-screen restart (ambient burnin while on Apps) must not mark restarted engine visible,
+      // AND system time refresh must keep working after the restart.
       expect("ok", vm.framework.command("launcher apps"));
       expect("apps", vm.framework.command("launcher"));
       expect("ok", vm.framework.command("watchface ambient on burnin"));
@@ -521,6 +561,23 @@ public final class LauncherTest {
         Scratch.done(img);
         return bar == 0xFFFFFF;
       }, "PlainFace burn-in bar visible after returning to face");
+      expect("ok", vm.framework.command("watchface ambient off"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int box = img.getRGB(100, 305) & 0xFFFFFF;
+        Scratch.done(img);
+        return box == 0xFFFFFF;
+      }, "PlainFace slot 100 redrawn after restart");
+      BufferedImage t1Img = vm.framework.render();
+      int slotHash1 = regionHash(t1Img, 95, 300, 200, 380);
+      Scratch.done(t1Img);
+      vm.clockOffset += 60_000L;
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int h = regionHash(img, 95, 300, 200, 380);
+        Scratch.done(img);
+        return h != slotHash1;
+      }, "PlainFace slot 100 pixels must still refresh after face restart");
 
       // Style set immediately while face is loading must not be lost
       expect("ok", vm.framework.command("watchface remove"));
@@ -572,13 +629,13 @@ public final class LauncherTest {
       check(vm.framework.command("tile show .CounterWidgetService small").startsWith("ok "), "show small container");
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Type 2 187x72"), "small container size");
 
-      // Whole-card clickable container + dark text on light background + background reset on update
+      // Whole-card clickable container + competing inner button + dark text on light background + background reset
       check(vm.framework.command("tile show .CardWidgetService").startsWith("ok "), "show CardWidgetService");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 0"), "CardWidget Card 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 0") && vm.framework.command("nodes").contains("Inner 0"), "CardWidget initial");
       BufferedImage lightCard = vm.framework.render();
       int lightBg = lightCard.getRGB(80, 227) & 0xFFFFFF;
       boolean hasDarkText = false;
-      for (int y = 200; y <= 254 && !hasDarkText; y++) {
+      for (int y = 130; y <= 320 && !hasDarkText; y++) {
         for (int x = 160; x <= 294; x++) {
           int rgb = lightCard.getRGB(x, y) & 0xFFFFFF;
           int r = (rgb >>> 16) & 0xFF, g = (rgb >>> 8) & 0xFF, b = rgb & 0xFF;
@@ -589,13 +646,29 @@ public final class LauncherTest {
       expect(0xF0F0F0, lightBg);
       check(hasDarkText, "CardWidget dark text pixels must be drawn on light background");
 
-      // Tap whole-card clickable container -> updates to Card 1 and resets background to default 0x202124
-      check(vm.framework.command("tap-text Card 0").startsWith("tapped "), "tap whole-card Card 0");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "CardWidget Card 1");
+      // Tap competing inner button -> must fire inner (Inner 1) and NOT card (Card 0), and reset background to 0x202124
+      check(vm.framework.command("tap-text Inner 0").startsWith("tapped "), "tap competing Inner 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Inner 1"), "CardWidget Inner 1");
+      check(vm.framework.command("nodes").contains("Card 0"), "tapping Inner must not fire outer Card: " + vm.framework.command("nodes"));
       BufferedImage resetCard = vm.framework.render();
       int resetBg = resetCard.getRGB(80, 227) & 0xFFFFFF;
       Scratch.done(resetCard);
       expect(0x202124, resetBg);
+
+      // Now tap Card 0 -> fires outer card (Card 1) while Inner stays 1
+      check(vm.framework.command("tap-text Card 0").startsWith("tapped "), "tap outer Card 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "CardWidget Card 1");
+      check(vm.framework.command("nodes").contains("Inner 1"), "tapping Card must not fire Inner: " + vm.framework.command("nodes"));
+
+      // Two competing nested RemoteBox(clickable A/B) { RemoteText } buttons
+      check(vm.framework.command("tile show .ButtonsWidgetService").startsWith("ok "), "show ButtonsWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 0") && vm.framework.command("nodes").contains("BoxB 0"), "ButtonsWidget initial");
+      check(vm.framework.command("tap-text BoxB 0").startsWith("tapped "), "tap BoxB 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxB 1"), "ButtonsWidget BoxB 1");
+      check(vm.framework.command("nodes").contains("BoxA 0"), "tapping BoxB must not fire BoxA: " + vm.framework.command("nodes"));
+      check(vm.framework.command("tap-text BoxA 0").startsWith("tapped "), "tap BoxA 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 1"), "ButtonsWidget BoxA 1");
+      check(vm.framework.command("nodes").contains("BoxB 1"), "tapping BoxA must not fire BoxB: " + vm.framework.command("nodes"));
 
       // RefusedWidgetService (DrawTextOnCircle = op 57)
       check(vm.framework.command("tile show .RefusedWidgetService large").startsWith("ok "), "show RefusedWidgetService");

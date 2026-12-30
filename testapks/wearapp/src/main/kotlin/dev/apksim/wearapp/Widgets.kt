@@ -170,11 +170,12 @@ class CounterWidgetService : GlanceWearWidgetService() {
   override val widget: GlanceWearWidget = CounterWidget()
 }
 
-/** Whole-card clickable container with dark text on a light card, then no background on update. */
+/** Whole-card clickable container with a competing inner button, dark text on a light card, then no background on update. */
 class CardWidget : GlanceWearWidget() {
   override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
     val label = "Card $count"
-    val bg: @RemoteComposable @Composable () -> Unit = if (count == 0) {
+    val innerLabel = "Inner $innerCount"
+    val bg: @RemoteComposable @Composable () -> Unit = if (count == 0 && innerCount == 0) {
       { RemoteBox(RemoteModifier.fillMaxSize().background(Color(0xFFF0F0F0).rc)) }
     } else {
       {}
@@ -182,23 +183,33 @@ class CardWidget : GlanceWearWidget() {
     return WearWidgetDocument(background = bg) {
       RemoteColumn(
         RemoteModifier.fillMaxSize().clickable(rememberPendingIntentAction { ctx ->
-          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, CardWidgetReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, CardWidgetReceiver::class.java).putExtra("which", "card"), PendingIntent.FLAG_IMMUTABLE)
         }),
         horizontalAlignment = RemoteAlignment.CenterHorizontally,
       ) {
         RemoteText(label.rs, color = Color(0xFF102030).rc, fontSize = 14.rsp, maxLines = 1)
+        RemoteText(
+          innerLabel.rs,
+          RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
+            PendingIntent.getBroadcast(ctx, 2, Intent(ctx, CardWidgetReceiver::class.java).putExtra("which", "inner"), PendingIntent.FLAG_IMMUTABLE)
+          }),
+          color = Color(0xFF102030).rc,
+          fontSize = 12.rsp,
+          maxLines = 1,
+        )
       }
     }
   }
 
   companion object {
     @Volatile var count = 0
+    @Volatile var innerCount = 0
   }
 }
 
 class CardWidgetReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    CardWidget.count++
+    if (intent.getStringExtra("which") == "inner") CardWidget.innerCount++ else CardWidget.count++
     val pending = goAsync()
     MainScope().launch {
       try {
@@ -213,4 +224,50 @@ class CardWidgetReceiver : BroadcastReceiver() {
 @AssociateWithGlanceWearWidget(CardWidget::class)
 class CardWidgetService : GlanceWearWidgetService() {
   override val widget: GlanceWearWidget = CardWidget()
+}
+
+/** Two competing nested clickable RemoteBox containers wrapping non-clickable text. */
+class ButtonsWidget : GlanceWearWidget() {
+  override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
+    val labelA = "BoxA $countA"
+    val labelB = "BoxB $countB"
+    return WearWidgetDocument(background = green) {
+      RemoteColumn(RemoteModifier.fillMaxSize(), horizontalAlignment = RemoteAlignment.CenterHorizontally) {
+        RemoteBox(RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
+          PendingIntent.getBroadcast(ctx, 10, Intent(ctx, ButtonsWidgetReceiver::class.java).putExtra("which", "a"), PendingIntent.FLAG_IMMUTABLE)
+        })) {
+          Line(labelA)
+        }
+        RemoteBox(RemoteModifier.clickable(rememberPendingIntentAction { ctx ->
+          PendingIntent.getBroadcast(ctx, 11, Intent(ctx, ButtonsWidgetReceiver::class.java).putExtra("which", "b"), PendingIntent.FLAG_IMMUTABLE)
+        })) {
+          Line(labelB)
+        }
+      }
+    }
+  }
+
+  companion object {
+    @Volatile var countA = 0
+    @Volatile var countB = 0
+  }
+}
+
+class ButtonsWidgetReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.getStringExtra("which") == "b") ButtonsWidget.countB++ else ButtonsWidget.countA++
+    val pending = goAsync()
+    MainScope().launch {
+      try {
+        ButtonsWidget().triggerUpdateAll(context)
+      } finally {
+        pending.finish()
+      }
+    }
+  }
+}
+
+@AssociateWithGlanceWearWidget(ButtonsWidget::class)
+class ButtonsWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = ButtonsWidget()
 }

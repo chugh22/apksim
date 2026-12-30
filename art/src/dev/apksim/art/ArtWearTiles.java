@@ -118,8 +118,13 @@ final class ArtWearTiles {
         Object comp = vm.call(data, "readInt", "()I");
         String target = null;
         if (comp instanceof Integer n && n != 0) {
-          Object c = vm.call(data, "readString", "()Ljava/lang/String;");
-          if (c != null) target = String.valueOf(Vm.ref(c));
+          Object pkgObj = vm.call(data, "readString", "()Ljava/lang/String;");
+          Object clsObj = vm.call(data, "readString", "()Ljava/lang/String;");
+          if (clsObj != null) {
+            target = String.valueOf(Vm.ref(clsObj));
+          } else if (pkgObj != null) {
+            target = String.valueOf(Vm.ref(pkgObj));
+          }
         }
         if (reply != null) vm.call(reply, "writeNoException", "()V");
         String finalTarget = target;
