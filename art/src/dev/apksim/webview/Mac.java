@@ -72,14 +72,6 @@ public final class Mac {
     if (guest == owner && provider != null) nativeClearStorage(profile);
   }
 
-  public static void setForceBlobBackWorkaround(boolean on) {
-    if (provider != null) nativeForceBlobBackWorkaround(on);
-  }
-
-  public static long blobBackWorkaroundCount() {
-    return provider == null ? 0L : nativeBlobBackWorkaroundCount();
-  }
-
   public static synchronized String[] cookies(Object owner, long profile) {
     if (guest != owner) return null;
     String[] fields = nativeCookies(250, profile);
@@ -225,8 +217,6 @@ public final class Mac {
   static native void nativeReset();
   private static native void nativePrepareProfile(long profile);
   private static native void nativeClearStorage(long profile);
-  private static native void nativeForceBlobBackWorkaround(boolean on);
-  private static native long nativeBlobBackWorkaroundCount();
   private static native void nativeAcceptCookies(boolean accept, long profile);
   private static native boolean nativeCookie(boolean delete, String name, String value, String domain, String path,
       boolean secure, boolean httpOnly, String sameSite, double expires, long profile);

@@ -686,6 +686,10 @@ elements without knowing of pages. It was one empty view before.
   WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
   skipped, as Chromium may do. Moves within a text, and of a frame, are not entries. WebKit's list is in the order pages came: after a restored entry was gone back to,
   the page's own `history.back()` may lead to one ahead of it. None of it was compared with a device.
+- On macOS 15 (15.8.3) WebKit's list loses pages after a text's `#place`: with a text loaded over an item, then `#place`, then
+  `about:blank`, the last two each took the place of the one before, and so did what came next. macOS 26.1 keeps the place and what
+  follows. Without the `#place` both replace. A page's own `history.back()` then goes past them, to a `blob:` that is gone in one
+  case (`net::ERR_FAILED`). Seen in a plain WKWebView as well, so nothing here causes it. A page with an address in between ends it.
 - A `Secure` cookie of `http://localhost` is there for `getCookie`, as in Chromium, but WebKit sends it to `https:` only.
 - `setAcceptThirdPartyCookies` does nothing: WebKit keeps cookies of others from a page, as Android does by default, and can be told otherwise only for all
   pages at once. A cookie that does not say `SameSite` goes along from other sites; Chromium takes it for `Lax` in an app that targets Android 12.

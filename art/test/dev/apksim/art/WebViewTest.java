@@ -1108,22 +1108,6 @@ public final class WebViewTest {
   }
 
   private void blobHistoryBack() throws Exception {
-    // 1. Normal path (macOS 26+ native BackForward).
-    runBlobBackCase(false);
-    // 2. Deterministically exercise the macOS 15 Sequoia BackForward workaround on macOS 26+!
-    long before = Mac.blobBackWorkaroundCount();
-    Mac.setForceBlobBackWorkaround(true);
-    try {
-      runBlobBackCase(true);
-      long after = Mac.blobBackWorkaroundCount();
-      if (after != before + 1)
-        throw new AssertionError("expected macOS 15 blob BackForward workaround to fire once, before=" + before + " after=" + after);
-    } finally {
-      Mac.setForceBlobBackWorkaround(false);
-    }
-  }
-
-  private void runBlobBackCase(boolean forcedWorkaround) throws Exception {
     Web b = view();
     vm.call(b.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
     java.util.List<String> finished = new java.util.ArrayList<>();
@@ -1143,15 +1127,13 @@ public final class WebViewTest {
     int index = (int) vm.call(before, "getCurrentIndex", "()I");
     int size = (int) vm.call(before, "getSize", "()I");
     eval(b, "history.back(); 0");
-    until(() -> finished.stream().filter("about:blank"::equals).count() >= 2,
-        "history.back to about:blank (forcedWorkaround=" + forcedWorkaround + ")");
+    until(() -> finished.stream().filter("about:blank"::equals).count() >= 2, "history.back to about:blank");
     expect("about:blank", b.getUrl());
     Obj after = b.copyBackForwardList();
     int newSize = (int) vm.call(after, "getSize", "()I");
     int newIndex = (int) vm.call(after, "getCurrentIndex", "()I");
     if (size != newSize || newIndex != index - 1 || b.canGoBack() != (index > 1) || !b.canGoForward())
-      throw new AssertionError("blob Back changed history " + index + "/" + size + " -> " + newIndex + "/" + newSize
-          + " forced=" + forcedWorkaround);
+      throw new AssertionError("blob Back changed history " + index + "/" + size + " -> " + newIndex + "/" + newSize);
     b.destroy();
   }
 
