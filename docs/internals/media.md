@@ -37,7 +37,7 @@ two key frames. The class also has two tests restricted to Robolectric by their 
 
 ART MediaPlayer presents local video to a Surface on a Handler, using the extractor's presentation
 index and batches of at most eight frames scaled to fit within 640 by 640. VideoView uses this player.
-Prepare checks the first frame, including when no Surface is attached. Playback is silent and decoding
+Prepare checks the first frame, including when no Surface is attached. Decoding
 can block the looper. Seeking selects the nearest picture without distinguishing sync modes.
 
 With the decoder configured, MediaCodecList exposes the two synchronous Surface decoders that
@@ -49,6 +49,16 @@ boolean overload uses the sample presentation time converted to nanoseconds.
 Flush drops outstanding buffers and queued pictures. No secure, async, encoder or raw output mode.
 Run MediaSamplesTest both with APKSIM_ART_FFMPEG unset and with a trusted FFmpeg path to check
 discovery, errors, playback pixels, seek and completion, extractor-to-codec output and buffer ownership.
+
+ART audio uses one `AudioMixer` per guest. The guest submits accepted AudioTrack writes, decodes
+SoundPool samples on load (the completion callback is posted), and feeds MediaPlayer from its
+extractor about 100 ms ahead of the playhead. Only the mixer thread opens, writes and releases
+the CoreAudio output in `libsimaudio`. A test tap sees the mixed 48 kHz stereo PCM before output
+even when headless. Missing speakers leave the guest clocks running. Playback rate uses nearest
+sample resampling, without pitch correction. Ogg support is Opus only. MP3 and ADTS frame offsets
+use the same sample table as MP4. For MediaRecorder, the kit drains simulated input periodically,
+at pause and at stop. A mic switch encodes the previous source up to the switch even if the looper
+was busy. `AudioMediaParityTest` plays back synthetic and WAV recordings after switching the mic off.
 
 On macOS ARM64, ART also exposes `MediaCodec` video/audio encoders and decoders (`MacCodecs` / `MediaCodecPeer`),
 persistent encoder input surfaces (`MediaCodec.createPersistentInputSurface`, `setInputSurface`), and `MediaRecorder`

@@ -145,7 +145,7 @@ final class MediaProbe {
     return -1;
   }
 
-  private static final int[] ADTS_RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+  static final int[] ADTS_RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
 
   /** ADTS AAC: its frames walked to the end, 1024 samples each at the first header's rate. */
   private static long adts(Source s) throws IOException {
@@ -174,7 +174,7 @@ final class MediaProbe {
   private static final int[] RATES = {44100, 48000, 32000};
 
   /** {kbps, sample rate, samples per frame, frame length in bytes, layer} of a header at b[i], or null. */
-  private static int[] frame(byte[] b, int i) {
+  static int[] frame(byte[] b, int i) {
     if (i + 4 > b.length || (b[i] & 0xff) != 0xff || (b[i + 1] & 0xe0) != 0xe0) return null;
     int version = (b[i + 1] >> 3) & 3, layer = (b[i + 1] >> 1) & 3, br = (b[i + 2] >> 4) & 15, sr = (b[i + 2] >> 2) & 3;
     if (version == 1 || layer == 0 || br == 0 || br == 15 || sr == 3) return null;

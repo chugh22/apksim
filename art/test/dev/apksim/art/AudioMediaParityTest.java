@@ -222,6 +222,104 @@ public final class AudioMediaParityTest {
     vm.call(viz, "release", "()V");
   }
 
+  private static void expectSound(Vm vm, Runnable play) throws Exception {
+    var audible = new java.util.concurrent.CountDownLatch(1);
+    AudioMixer.of(vm).tap = pcm -> {
+      for (short sample : pcm) if (Math.abs((int) sample) > 500) { audible.countDown(); break; }
+    };
+    try {
+      play.run();
+      check(audible.await(2, java.util.concurrent.TimeUnit.SECONDS), "no non-silent stereo PCM");
+    } finally { AudioMixer.of(vm).tap = null; }
+  }
+
+  private static void playback(Vm vm) throws Exception {
+    short[] tone = new short[2400];
+    for (int i = 0; i < tone.length; i++) tone[i] = Microphone.synthetic(i);
+    Object track = vm.construct("Landroid/media/AudioTrack;", "(IIIIII)V", 3, 48000, 4, 2, 4800, 1);
+    expectSound(vm, () -> {
+      expect(tone.length, vm.call(track, "write", "([SII)I", tone, 0, tone.length));
+      vm.call(track, "play", "()V");
+    });
+    vm.call(track, "release", "()V");
+
+    String path = vm.storage.tempDir() + "/short.wav";
+    byte[] wav = wavOf(48000, 1, tone);
+    try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, wav, 0, wav.length); }
+    Object builder = vm.construct("Landroid/media/SoundPool$Builder;");
+    Object pool = vm.call(builder, "build", "()Landroid/media/SoundPool;");
+    String listener = "Landroid/media/SoundPool$OnLoadCompleteListener;";
+    Obj callback = new Obj(listener);
+    int[] loaded = new int[2];
+    callback.data = new Dynamic.Target() {
+      public boolean matches(String key) { return key.startsWith("onLoadComplete("); }
+      public Object call(Vm ignored, String key, Object[] words) {
+        expect(pool, words[1]);
+        loaded[0] = (int) words[2];
+        loaded[1] = (int) words[3];
+        return null;
+      }
+    };
+    vm.call(pool, "setOnLoadCompleteListener", "(" + listener + ")V", callback);
+    int id = (int) vm.call(pool, "load", "(Ljava/lang/String;I)I", path, 1);
+    check(id > 0, "sample ID");
+    expect(0, loaded[0]);
+    while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+    expect(id, loaded[0]);
+    expect(0, loaded[1]);
+    int one = Float.floatToIntBits(1);
+    int[] stream = new int[1];
+    expectSound(vm, () -> {
+      stream[0] = (int) vm.call(pool, "play", "(IFFIIF)I", id, one, one, 2, -1, one);
+      check(stream[0] > 0, "stream ID");
+    });
+    expect(0, vm.call(pool, "play", "(IFFIIF)I", id, one, one, 1, 0, one));
+    vm.call(pool, "pause", "(I)V", stream[0]);
+    vm.call(pool, "setVolume", "(IFF)V", stream[0], one, 0);
+    vm.call(pool, "setRate", "(IF)V", stream[0], Float.floatToIntBits(.5f));
+    vm.call(pool, "setLoop", "(II)V", stream[0], 1);
+    expectSound(vm, () -> vm.call(pool, "resume", "(I)V", stream[0]));
+    vm.call(pool, "stop", "(I)V", stream[0]);
+    expect(1, vm.call(pool, "unload", "(I)Z", id));
+    expect(0, vm.call(pool, "play", "(IFFIIF)I", id, one, one, 1, 0, one));
+    vm.call(pool, "release", "()V");
+  }
+
+  private static void liveMic(Vm vm) throws Exception {
+    if (!MacCodecs.supported("audio/mp4a-latm", true)) return;
+    for (int source : new int[]{1, 5}) {
+      if (source == 1) Microphone.of(vm).command("synthetic");
+      else {
+        short[] tone = new short[4800];
+        for (int i = 0; i < tone.length; i++) tone[i] = (short) (9000 * Math.sin(i * .25));
+        expect(null, Microphone.of(vm).file("tone.wav", new java.io.ByteArrayInputStream(wavOf(16000, 1, tone))));
+      }
+      String path = vm.storage.tempDir() + "/mic" + source + ".mp4";
+      Object recorder = vm.construct(RECORDER);
+      vm.call(recorder, "setAudioSource", "(I)V", source);
+      vm.call(recorder, "setOutputFormat", "(I)V", source == 1 ? 2 : 1);
+      vm.call(recorder, "setAudioEncoder", "(I)V", 3);
+      vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
+      vm.call(recorder, "prepare", "()V");
+      vm.call(recorder, "start", "()V");
+      Thread.sleep(130);
+      while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+      vm.call(recorder, "pause", "()V");
+      Thread.sleep(20);
+      vm.call(recorder, "resume", "()V");
+      Thread.sleep(50);
+      Microphone.of(vm).command("off"); // PCM captured before this switch must survive stop.
+      Thread.sleep(30);
+      vm.call(recorder, "stop", "()V");
+      vm.call(recorder, "release", "()V");
+      Object player = vm.construct(PLAYER);
+      vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+      vm.call(player, "prepare", "()V");
+      expectSound(vm, () -> vm.call(player, "start", "()V"));
+      vm.call(player, "release", "()V");
+    }
+  }
+
   private static void mediaPlayerAndSync(Vm vm) throws Exception {
     // WAV playback + PlaybackParams speed/pitch/pause.
     short[] samples = new short[16000];
@@ -283,6 +381,8 @@ public final class AudioMediaParityTest {
     persistentSurface(vm);
     mediaRecorder(vm);
     microphoneAndAudioRecord(vm);
+    playback(vm);
+    liveMic(vm);
     visualizer(vm);
     mediaPlayerAndSync(vm);
     mediaStore(vm);

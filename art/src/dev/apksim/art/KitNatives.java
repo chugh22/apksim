@@ -17,6 +17,8 @@ final class KitNatives {
     if (owner.equals("Landroid/media/MediaCodec;")) return MediaCodecPeer.call(vm, key, a);
     if (owner.equals("Landroid/media/MediaMuxer;")) return MediaOutput.call(vm, key, a);
     if (owner.equals("Landroid/media/MediaExtractor;")) return MediaSamples.call(vm, key, a);
+    if (owner.equals("Landroid/media/AudioOutput;")) return AudioMixer.of(vm).call(key, a);
+    if (owner.equals("Landroid/media/MediaRecorder;")) return Microphone.of(vm).recorder(vm, key, a);
     if (owner.equals("Landroid/media/AudioRecord;")) return Microphone.call(vm, key, a);
     if (owner.equals(MEMORY)) {
       ArmMemory mem = memory(vm, a[0]);

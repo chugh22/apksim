@@ -1,0 +1,295 @@
+package dev.apksim.art;
+
+import dev.apksim.video.ContainerReader;
+import dev.apksim.video.MacCodecs;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
+
+/** Per-guest 48 kHz stereo mixer. Only the guest thread reads extractors (including MediaDataSource callbacks). */
+final class AudioMixer {
+  private final Set<Voice> playing = Collections.newSetFromMap(new WeakHashMap<>());
+  private final boolean audible, enabled;
+  private boolean running;
+  volatile Consumer<short[]> tap;
+
+  static AudioMixer of(Vm vm) { return vm.state(AudioMixer.class, AudioMixer::new); }
+
+  private AudioMixer(Vm vm) {
+    String mode = vm.framework.context.identity.audio();
+    enabled = !mode.equals("off");
+    audible = mode.equals("on") && !java.awt.GraphicsEnvironment.isHeadless();
+  }
+
+  private static final class Voice {
+    final ArrayDeque<short[]> queue = new ArrayDeque<>();
+    int channels, loops, rate = 1;
+    float left = 1, right = 1, speed = 1;
+    double position;
+    short[] clip;
+    boolean started;
+    MacCodecs decoder;
+
+    void clear() {
+      if (decoder != null) decoder.close();
+      decoder = null;
+      queue.clear();
+      clip = null;
+      position = 0;
+      started = false;
+    }
+
+    void mix(int[] samples) {
+      for (int i = 0; i < samples.length; i += 2) {
+        short[] block = queue.peek();
+        while (block != null && position >= block.length / channels) {
+          position -= block.length / channels;
+          queue.remove();
+          if (loops != 0 && clip != null) {
+            if (loops > 0) loops--;
+            queue.add(clip);
+          }
+          block = queue.peek();
+        }
+        if (block == null) return;
+        int at = (int) position * channels;
+        samples[i] += Math.round(block[at] * left);
+        samples[i + 1] += Math.round(block[at + channels - 1] * right);
+        position += rate * (double) speed / 48000;
+      }
+    }
+  }
+
+  private void activate(Voice v) {
+    v.started = true;
+    if (v.queue.isEmpty() || !enabled) return;
+    playing.add(v);
+    if (running) return;
+    running = true;
+    Thread worker = new Thread(this::mix, "apksim-audio-mixer");
+    worker.setDaemon(true);
+    worker.start();
+  }
+
+  private void mix() {
+    int[] sum = new int[960];
+    ByteBuffer pcm = ByteBuffer.allocateDirect(sum.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+    try (var speaker = new MacCodecs.Speaker(audible)) {
+      long next = System.nanoTime();
+      int idle = 0;
+      while (true) {
+        java.util.Arrays.fill(sum, 0);
+        synchronized (this) {
+          if (playing.isEmpty()) {
+            if (++idle > 12) return; // let CoreAudio drain its ring
+          } else {
+            idle = 0;
+            playing.removeIf(v -> { v.mix(sum); return v.queue.isEmpty(); });
+          }
+        }
+        if (idle == 0) {
+          pcm.clear();
+          for (int value : sum) pcm.putShort((short) Math.max(-32768, Math.min(32767, value)));
+          Consumer<short[]> listener = tap;
+          if (listener != null) {
+            short[] copy = new short[sum.length];
+            pcm.duplicate().flip().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(copy);
+            listener.accept(copy);
+          }
+          speaker.write(pcm);
+        }
+        next = Math.max(next + 10_000_000, System.nanoTime());
+        LockSupport.parkNanos(next - System.nanoTime());
+      }
+    } finally {
+      synchronized (this) {
+        running = false;
+        if (!playing.isEmpty()) activate(playing.iterator().next());
+      }
+    }
+  }
+
+  private static float number(Object word) {
+    float f = Float.intBitsToFloat((int) word);
+    return Float.isFinite(f) ? f : 0;
+  }
+
+  private static void volume(Voice v, Object left, Object right) {
+    v.left = Math.max(0, Math.min(1, number(left)));
+    v.right = Math.max(0, Math.min(1, number(right)));
+  }
+
+  private static short[] pcm(Object data, int offset, int bytes, int encoding) {
+    if (data instanceof short[] s && (encoding == 1 || encoding == 2))
+      return java.util.Arrays.copyOfRange(s, offset / 2, (offset + bytes) / 2);
+    if (data instanceof float[] f) {
+      short[] out = new short[bytes / 4];
+      for (int i = 0; i < out.length; i++) out[i] = sample(f[offset / 4 + i]);
+      return out;
+    }
+    ByteBuffer b;
+    if (data instanceof short[] s) {
+      b = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN);
+      for (int i = offset; i < offset + bytes; i++) b.put((byte) (s[i / 2] >> ((i & 1) * 8)));
+      b.flip();
+    } else {
+      b = data instanceof byte[] array ? ByteBuffer.wrap(array) : ((ByteBuffer) data).duplicate();
+      b.order(ByteOrder.LITTLE_ENDIAN).position(offset);
+    }
+    int width = switch (encoding) { case 3 -> 1; case 21 -> 3; case 4, 22 -> 4; default -> 2; };
+    short[] out = new short[bytes / width];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = switch (encoding) {
+        case 3 -> (short) (((b.get() & 255) - 128) << 8);
+        case 4 -> sample(b.getFloat());
+        case 21 -> { b.get(); yield b.getShort(); }
+        case 22 -> (short) (b.getInt() >> 16);
+        default -> b.getShort();
+      };
+    }
+    return out;
+  }
+
+  private static short sample(float f) { return (short) Math.round(Math.max(-1, Math.min(1, f)) * 32767); }
+
+  synchronized Object call(String key, Object[] a) {
+    Vm.Obj self = (Vm.Obj) a[0];
+    if (self.data == null) self.data = new Voice();
+    Voice v = (Voice) self.data;
+    switch (key.substring(0, key.indexOf('('))) {
+      case "write" -> {
+        if (!enabled || (!audible && tap == null)) return null;
+        if ((int) a[6] != 0) v.clear();
+        v.channels = Math.max(1, (int) a[5]);
+        short[] data = pcm(a[1], (int) a[2], (int) a[3], (int) a[4]);
+        if (data.length >= v.channels) {
+          if ((int) a[6] != 0) v.clip = data;
+          v.queue.add(data);
+          if (v.started) activate(v);
+        }
+      }
+      case "play" -> {
+        v.speed = number(a[1]);
+        volume(v, a[2], a[3]);
+        if ((int) a[4] >= 0 && v.clip != null) {
+          v.queue.clear();
+          v.queue.add(v.clip);
+          v.position = (int) a[4];
+        }
+        activate(v);
+      }
+      case "clear" -> { playing.remove(v); v.clear(); }
+      case "pause" -> { playing.remove(v); v.started = false; }
+      case "resume" -> activate(v);
+      case "finished" -> { return v.queue.isEmpty() ? 1 : 0; }
+      case "volume" -> volume(v, a[1], a[2]);
+      case "speed" -> v.speed = v.clip == null || v.rate == 1 ? number(a[1]) : Math.max(.5f, Math.min(2, number(a[1])));
+      case "loops" -> v.loops = (int) a[1];
+      case "stream" -> {
+        Voice s = new Voice();
+        s.channels = v.channels;
+        s.rate = v.rate;
+        s.clip = v.clip;
+        s.queue.add(v.clip);
+        s.loops = (int) a[1];
+        s.speed = Math.max(.5f, Math.min(2, number(a[2])));
+        volume(s, a[3], a[4]);
+        activate(s);
+        Vm.Obj stream = new Vm.Obj(self.type);
+        stream.data = s;
+        return stream;
+      }
+      case "load", "pump" -> {
+        boolean load = key.startsWith("load(");
+        if (!enabled || (!load && !audible && tap == null)) return 0;
+        try {
+          ContainerReader reader = ((MediaSamples) ((Vm.Obj) a[1]).data).reader();
+          int pos = load ? 0 : (int) a[2];
+          if (load || (int) a[6] != 0) {
+            playing.remove(v);
+            v.clear();
+            if (!open(v, reader, pos)) return 0;
+          }
+          if (load) {
+            int size = 0;
+            while (reader.current() >= 0 && size < 524288) {
+              short[] data = read(v, reader);
+              size += data.length;
+              v.queue.add(data);
+            }
+            if (size == 0) return 0;
+            v.clip = new short[size];
+            int at = 0;
+            for (short[] data : v.queue) {
+              System.arraycopy(data, 0, v.clip, at, data.length);
+              at += data.length;
+            }
+            v.queue.clear();
+            return 1;
+          }
+          volume(v, a[4], a[5]);
+          v.speed = number(a[3]);
+          long until = (long) ((pos + 100 * (double) v.speed) * 1000);
+          while (reader.current() >= 0 && reader.time() < until) {
+            long time = reader.time();
+            short[] data = read(v, reader);
+            int skip = (int) Math.min(data.length / v.channels, Math.max(0, (pos * 1000L - time) * v.rate / 1000000)) * v.channels;
+            if (skip < data.length) v.queue.add(skip == 0 ? data : java.util.Arrays.copyOfRange(data, skip, data.length));
+          }
+          activate(v);
+          return reader.current() >= 0 ? 1 : 0;
+        } catch (IOException | IllegalArgumentException | IllegalStateException invalid) {
+          v.clear();
+          return 0;
+        } finally {
+          if (load && v.decoder != null) { v.decoder.close(); v.decoder = null; }
+        }
+      }
+      default -> throw new UnsupportedOperationException(key);
+    }
+    return null;
+  }
+
+  private static boolean open(Voice v, ContainerReader reader, int position) {
+    for (int i = 0; i < reader.count(); i++) {
+      var format = reader.format(i);
+      String mime = (String) format.get("mime");
+      if (!mime.startsWith("audio/")) continue;
+      v.rate = (int) format.get("sample-rate");
+      v.channels = (int) format.get("channel-count");
+      if (v.channels < 1 || v.channels > 2 || v.rate <= 0) return false;
+      if (!mime.equals("audio/raw")) {
+        byte[] config = format.get("csd-0") instanceof ByteBuffer b ? b.array() : null;
+        int skip = position == 0 && mime.equals("audio/opus") && config != null && config.length >= 12
+            ? (config[10] & 255) | (config[11] & 255) << 8 : 0;
+        v.decoder = MacCodecs.open(mime, false, 0, 0, 0, 0, 0, 0, 0, v.rate, v.channels, false, config, null, skip, false);
+        v.rate = v.decoder.rate;
+        v.channels = v.decoder.channels;
+      }
+      reader.select(i, true);
+      reader.seek(position * 1000L, 0);
+      return true;
+    }
+    return false;
+  }
+
+  private static short[] read(Voice v, ContainerReader reader) throws IOException {
+    long size = reader.size();
+    if (size < 0 || size > 1 << 20) throw new IOException("Invalid audio packet");
+    byte[] bytes = new byte[(int) size];
+    if (reader.read(ByteBuffer.wrap(bytes), 0) != size) throw new IOException("Short audio packet");
+    if (v.decoder != null) {
+      v.decoder.queue(bytes, reader.time(), 0);
+      var packet = v.decoder.poll();
+      bytes = packet == null ? new byte[0] : packet.bytes();
+    }
+    reader.advance();
+    return pcm(bytes, 0, bytes.length, reader.pcmEncoding());
+  }
+}

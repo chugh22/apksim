@@ -403,24 +403,27 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   The decoder receives encoded video through a pipe and returns pixels. It receives no guest path or URL.
   Without a decoder, time-based frame requests return null and indexed requests throw
   `IllegalStateException`. Video preparation also fails without a decoder.
-  `MediaPlayer` and `VideoView` play local video silently. Playback decodes batches scaled to
+  `MediaPlayer` and `VideoView` play local video with supported audio tracks. Playback decodes batches scaled to
   fit within 640 by 640 pixels. Seeking and frame timing are approximate. Slow decoding can skip frames.
   On Apple Silicon Macs, `MediaCodecList` and `MediaCodec` use VideoToolbox and AudioToolbox directly
   (no FFmpeg required) for H.264 decode and encode (buffer, `Surface` and persistent `Surface` input, sync
   and async callbacks), HEVC decode, VP9 decode, AAC decode and encode, and Opus decode. On Linux and
   Windows, optional FFmpeg enables software H.264 and HEVC `Surface` decoding. `MediaRecorder` records
-  MP4 and 3GP video (from a `Surface` or persistent `Surface` with H.264) and timed AAC silence tracks
-  (DRM remains unavailable; `MediaRecorder` does not yet encode live microphone audio into the AAC track).
+  MP4 and 3GP video (from a `Surface` or persistent `Surface` with H.264) and AAC-LC audio.
+  With `RECORD_AUDIO` granted, `MIC`, `DEFAULT` and `CAMCORDER` record simulated input at 8–48 kHz
+  in mono or stereo. Other sources and unavailable input produce silence. DRM remains unavailable.
   Pass `--camera fake` or `--camera fake=IMAGE` (with optional `--camera-sizes`) for simulated back and
   front Camera2 devices (30 fps frames to `ImageReader`, `SurfaceTexture`, previews and encoder surfaces,
   controlled with `camera` commands; under the macOS sandbox `camera image PATH` only reads files allowed
   by the launch profile). Pass `--mic synthetic` or `--mic FILE.wav` (and `mic` commands) for a simulated
   microphone (`PackageManager.FEATURE_MICROPHONE`, `AudioRecord`, `Visualizer`); `--audio on|mute|off`
-  controls audio codec availability. The device has no host audio output or NFC.
+  controls playback. On Apple Silicon Macs, windowed `--audio on` plays `AudioTrack`, `SoundPool` and
+  `MediaPlayer` through the default speaker. Headless and muted runs stay silent. Off also disables
+  audio codecs. Supported files include PCM WAV, Ogg Opus, MP3, ADTS AAC and AAC in MP4.
+  SoundPool loads up to about 1 MiB of decoded PCM per sample. The device has no NFC.
   A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
   backed by `BiometricManager`, `BiometricPrompt`, `FingerprintManager` and `KeyguardManager`,
   configured with `--biometrics enrolled|auto` and driven with `biometrics` control or adb commands.
-  An `AudioTrack` plays in silence at the right speed.
 - Java EGL10, EGL14 and translated ARM64 EGL use software rendering. The reported OpenGL ES
   version is 3.0. ES 2 and 3 contexts support a subset of the API. Pbuffers, windows and textures
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
