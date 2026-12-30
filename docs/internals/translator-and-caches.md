@@ -937,6 +937,16 @@ second". What a change there has to keep:
 - **Measuring.** Other work on a Mac changes milliseconds two to four times over and hardly changes the main thread's own instruction
   count (`thread_selfcounts`), which `art/bench/.../FrameBench.java` reads. JFR leaves out hidden classes: their samples show as
   `CallShape$...enter`.
-- **Tried and not kept.** The JVM's second compiler (C2): a third less main thread time, twice the CPU of the process and a slower launch. A
-  lower JVM threshold for these classes (`CompileThresholdScaling`): 4% less work in the first frames, 25% more in the background.
-  The low threshold from the start: 100 to 300 ms more CPU for a launch.
+- **Call shapes in the jar.** `art/res/dev/apksim/art/shapes.txt` lists the 808 shapes (parameter kinds, return kind) that the sample,
+  seven real apps and the fixtures needed. `build-art.sh` and `build-art.ps1` run `CallShapes.main`, which writes their two classes each into the
+  jar, so they come from the class archive. A shape not listed is made at run time as before, so the list may lag. To extend it, collect
+  the ids that `CallShapes.define` gets while apps run. After a change to `CallShapes.files` nothing is to be done but to build.
+- **Direct library calls** (`MethodLink.host`) are made on a compiler thread. Until one is there the call goes through
+  `MethodLink.platform`. A failure there counts in `jitFailed`, and is thrown with `jitSync`.
+- **Finding classes and methods.** `DexFile.indexClasses` makes a table by descriptor hash on the threads that read the DEX files,
+  after the files are handed over, so a launch does not wait for it: without the table `classDefIndexOf` searches as before.
+  `methodHash` is the key in the table of `DexClass.Methods`, worked out without strings. `DexIndexTest` compares both with the strings, also
+  for a name that is not ASCII. The default engine uses the shared `Proto` of `MethodRef` and none of the rest.
+- **Tried and not kept.** The JVM's second compiler (C2): a third less main thread time, twice the CPU of the process and a slower launch.
+  The low threshold (`jitUsed`) from the start: 100 to 300 ms more CPU for a launch. Apple's libcompression for the DEX files: slower than
+  zlib. Hashing signatures byte by byte: 60 M instructions more for the sample than combining the hashes of their types.

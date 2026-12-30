@@ -50,6 +50,7 @@ final class Standby {
     System.gc();
     Thread.sleep(20); // what the first one queued: the app's compiled classes go with the second
     System.gc();
+    roomForLaunch();
     long ready = System.nanoTime(), idle = Long.getLong("apksim.standbyIdle", 3600);
     System.err.println("[apksim] standby: ready");
     for (;;) {
@@ -159,9 +160,58 @@ final class Standby {
     finally {
       System.setOut(out);
       System.setErr(err);
+      exercise();
       CallShapes.lasting = true;
       Files.deleteIfExists(apk);
     }
+  }
+
+  /**
+   * The collections above left a heap of what is in it, with 6 MB for new objects: a launch filled that 33 times, for 90 ms of
+   * collections. Memory that is only set aside costs nothing, and the first collection at rest gives back what is not needed.
+   */
+  static void roomForLaunch() {
+    try {
+      var flags = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+      String least = flags.getVMOption("MinHeapFreeRatio").getValue(), most = flags.getVMOption("MaxHeapFreeRatio").getValue();
+      flags.setVMOption("MaxHeapFreeRatio", "90");
+      flags.setVMOption("MinHeapFreeRatio", "85");
+      System.gc();
+      flags.setVMOption("MinHeapFreeRatio", least);
+      flags.setVMOption("MaxHeapFreeRatio", most);
+    } catch (RuntimeException | LinkageError e) {
+      // Another JVM than HotSpot: a slower launch.
+    }
+  }
+
+  /**
+   * What most apps make the JVM set up during their launch and the small one above does not: the 280 classes with which the JDK
+   * calls SQLite, and compiled code for the outlines of icons.
+   */
+  static void exercise() {
+    try (Database.Connection sql = Database.connect()) {
+      sql.run("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, size REAL, data BLOB)");
+      for (int i = 0; i < 4; i++) sql.run("INSERT INTO t VALUES (?, ?, ?, ?)", (long) i, "name", 1.5, new byte[8]);
+      sql.run("SELECT * FROM t WHERE id > ? ORDER BY name", 1L);
+    } catch (RuntimeException | LinkageError e) {
+      // A JDK or a system without it. The app is told when it asks.
+    }
+    var image = new java.awt.image.BufferedImage(96, 96, java.awt.image.BufferedImage.TYPE_INT_ARGB_PRE);
+    var g = image.createGraphics();
+    g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+    g.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE);
+    for (int i = 0; i < 400; i++) {
+      var path = new java.awt.geom.Path2D.Float(i % 2);
+      path.moveTo(12, 2 + i % 7);
+      path.curveTo(6.5f, 2, 2, 6.5f, 2, 12);
+      path.quadTo(2, 22, 12, 22);
+      path.lineTo(22, 12 + i % 5);
+      path.closePath();
+      path.append(new java.awt.geom.Ellipse2D.Float(6, 6, 9, 9), false);
+      g.setTransform(new java.awt.geom.AffineTransform(1 + i % 3, 0, 0, 1 + i % 3, i % 11 * .5, 0));
+      g.fill(path);
+    }
+    g.dispose();
   }
 
   /** The end of the process, as {@link System#exit}: a warm launch's client is told the status. */

@@ -37,6 +37,8 @@ archive="$PWD/art/res/dev/apksim/art/framework.zip"
 rm "$res/framework.zip"
 # The app a standby launches before anybody asks for one (Standby.java).
 cp testapks/view-fixture/view-fixture.apk "$res/warm-up.apk"
+# The classes for the calls that apps have in common.
+"${jdk:+$jdk/bin/}java" -XX:TieredStopAtLevel=1 -cp "$scratch/classes" dev.apksim.art.CallShapes "$scratch/classes"
 "${jdk:+$jdk/bin/}jar" --create --file "$scratch/art.jar" --manifest "$scratch/manifest" --main-class dev.apksim.art.Main -C "$scratch/classes" .
 # Single pictures are read from the middle of this font, so it is stored as it is.
 "${jdk:+$jdk/bin/}jar" --update --no-compress --file "$scratch/art.jar" -C art/res dev/apksim/art/fonts/NotoColorEmoji.ttf

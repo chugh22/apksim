@@ -146,19 +146,21 @@ final class MethodLink extends CallTarget {
     return known = more;
   }
 
-  private synchronized void host(Object receiver) {
+  /** On a compiler thread. */
+  synchronized void host(Object receiver) {
     if (caller != null && caller.type.startsWith(GuestDex.PREFIX) && (key.name.equals("load") || key.name.equals("loadLibrary"))) return;
     CallShapes.Shape shape = CallShapes.of(key, kind != STATIC);
     if (shape == null) return;
     prepare();
     CallCode direct = HostCalls.of(this, CallShapes.adapter(shape, this, vm));
     if (direct == null) direct = HostCalls.framework(this, receiver, CallShapes.adapter(shape, this, vm));
+    java.lang.invoke.VarHandle.releaseFence(); // callers read these without a lock
     if (direct != null) entry = hosted = direct;
   }
 
   /** A call the platform answers. A primitive result goes to p[0]. */
   Object platform(long[] p, Object[] r) {
-    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) host(kind == STATIC ? null : r[0]);
+    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) vm.jit.host(this, kind == STATIC ? null : r[0]);
     if (calls > 1) {
       Object receiver = kind == STATIC ? null : r[0];
       PlatformCall call = PlatformCall.find(known, receiver);

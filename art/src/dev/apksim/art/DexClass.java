@@ -194,8 +194,7 @@ final class DexClass {
     private int next(int i) { return i + STRIDE == table.length ? 0 : i + STRIDE; }
 
     private void add(int index, int flags, int code) {
-      MethodRef ref = file.method(index);
-      int h = hash(ref.name(), ref.descriptor());
+      int h = file.methodHash(index) & Integer.MAX_VALUE;
       int i = h % resolved.length() * STRIDE;
       while (table[i + 1] != 0) i = next(i);
       table[i] = h;

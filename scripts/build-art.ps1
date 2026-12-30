@@ -77,6 +77,9 @@ try {
   Remove-Item -LiteralPath (Join-Path $res 'framework.zip')
   # The app a standby launches before anybody asks for one (Standby.java).
   Copy-Item -LiteralPath (Join-Path $root 'testapks/view-fixture/view-fixture.apk') -Destination (Join-Path $res 'warm-up.apk') -Force
+  # The classes for the calls that apps have in common.
+  & $java '-XX:TieredStopAtLevel=1' -cp $classes dev.apksim.art.CallShapes $classes
+  if ($LASTEXITCODE -ne 0) { throw 'Writing the call classes failed.' }
   & $jar --create --file $new --manifest $manifest --main-class dev.apksim.art.Main -C $classes .
   if ($LASTEXITCODE -ne 0) { throw 'Creating art.jar failed.' }
   # Single pictures are read from the middle of this font, so it is stored as it is.

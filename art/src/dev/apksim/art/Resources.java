@@ -78,6 +78,15 @@ final class Resources {
   // The platform's own theme data, built into the engine (scripts/art-framework-table.py). Files stay compressed.
   // The build unpacks framework.zip, so each is a file of art.jar that is read when it is asked for.
   private static byte[] platformFile(String name) {
+    if (!name.equals("resources.arsc")) return read(name);
+    byte[] known = platformTable;
+    return known != null ? known : (platformTable = read(name));
+  }
+
+  /** Every app reads it. A standby has it ready for the one that comes. */
+  private static byte[] platformTable;
+
+  private static byte[] read(String name) {
     try (var in = Resources.class.getResourceAsStream("framework/" + name)) {
       return in == null ? null : in.readAllBytes();
     } catch (IOException e) { throw new UncheckedIOException(e); }

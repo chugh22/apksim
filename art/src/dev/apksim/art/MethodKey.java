@@ -2,6 +2,8 @@ package dev.apksim.art;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A method's name and descriptor, one object per VM, with what a call needs to know about the descriptor worked out
@@ -20,10 +22,34 @@ final class MethodKey {
   /** Answered by the VM for every receiver, before any DEX method: getClass, wait and notify. */
   final boolean intrinsic;
 
+  /** The names seen with one descriptor, and what depends on that alone. An app has about five for each. */
+  static final class Named {
+    private final Map<String, MethodKey> names = new ConcurrentHashMap<>(4);
+    private final MethodKey first;
+
+    Named(String descriptor) { first = new MethodKey("", descriptor); }
+
+    MethodKey key(String name) {
+      MethodKey known = names.get(name);
+      return known != null ? known : names.computeIfAbsent(name, n -> new MethodKey(n, first));
+    }
+  }
+
+  private MethodKey(String name, MethodKey other) {
+    this.name = name;
+    descriptor = other.descriptor;
+    key = name.concat(descriptor);
+    params = other.params;
+    ret = other.ret;
+    words = other.words;
+    returns = other.returns;
+    intrinsic = key.equals("getClass()Ljava/lang/Class;") || Monitors.handles(key);
+  }
+
   MethodKey(String name, String descriptor) {
     this.name = name;
     this.descriptor = descriptor;
-    key = (name + descriptor).intern();
+    key = name.concat(descriptor);
     List<String> types = new ArrayList<>();
     int count = 0;
     int i = 1;

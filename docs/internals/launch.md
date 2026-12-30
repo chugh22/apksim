@@ -196,8 +196,11 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   Headless mode draws the first frame and screenshots. Before reporting the frame, Main checks again
   for worker failures during rasterization. The EGL fixture exposed a race in one-shot launches when a
   surface callback failed after the initial check. Frame counts include layout updates without pixels.
-- `art/jvm.options` starts at 16 MiB with `-XX:NewRatio=2 -XX:MaxNewSize=24m` (replacing `-Xmn8m` to cut
-  startup minor GCs while shrinking idle footprint after `IdleTrim` by 1–5 MiB), serial GC, C1, and
+- `art/jvm.options` starts at 16 MiB with `-XX:NewRatio=2 -XX:MaxNewSize=48m` (replacing `-Xmn8m` to cut
+  startup minor GCs while shrinking idle footprint after `IdleTrim` by 1–5 MiB; 48 MiB is only reached by a standby's heap, "ART
+  standbys", and by busy apps). Do not raise `-Xms` for a faster launch: the serial collector never shrinks the heap below its initial
+  size, and with 144 MiB the sample stayed at 132 MB at rest instead of 91. Two C1 threads, and
+  `CompileThresholdScaling` 0.1 for the classes `Jit` makes: what it compiled has run 3,000 instructions already. Serial GC, C1, and
   `-XX:ReservedCodeCacheSize=128m` (virtual reservation so long multi-test Compose runs do not exhaust the
   code cache). The heap limit is 512 MiB, and `Jit` uses up to 2 background compiler threads. Native
   launches add `art/jvm-native.options` for a 1 GiB heap limit and a larger code cache.
@@ -862,6 +865,10 @@ names, claims, pool and refill rules ("Warm launches" above) and nothing of its 
   not stay in memory afterwards: its default uncaught handler is reset, and its compiled classes are hidden
   classes without `ClassOption.STRONG` (`CallShapes.lasting`). Two collections follow. Both leaks were found in a heap
   dump and cost 6 MB per standby and 12 MB per launch.
+  `exercise` then does what that app does not: a few SQLite statements (280 JDK classes) and 400 filled outlines, so C1 has
+  compiled the rasterizer. It makes no guest object. `roomForLaunch` collects once more with `MinHeapFreeRatio` 85, so
+  the heap has room for the launch, and puts the old values back: the first collection at rest shrinks it again. A launch of the
+  sample made 33 young collections for 90 ms before. A waiting standby is 60 MB instead of 55.
 - **Paths**: `user.dir` changes at the hand-off, but nio resolves against the folder the JVM started in. Resolve a path from a
   command with `Standby.path`. `Standby.original` is the APK as typed, for messages and replies.
 - **Exit**: use `Standby.exit` or `Standby.halt`, not `System.exit`. HotSpot waits up to 300 ms at exit for threads in native

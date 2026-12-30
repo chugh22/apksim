@@ -93,7 +93,7 @@ final class Vm {
   private final Set<String> absentClasses = ConcurrentHashMap.newKeySet();
   private final Map<String, TypeLink> types = new ConcurrentHashMap<>();
   // Methods by descriptor, then name: a lookup from the framework builds no string.
-  private final Map<String, Map<String, MethodKey>> keys = new ConcurrentHashMap<>();
+  private final Map<String, MethodKey.Named> keys = new ConcurrentHashMap<>();
   final MethodKey clinitKey = key("<clinit>", "()V"), equalsKey = key("equals", "(Ljava/lang/Object;)Z"),
       hashKey = key("hashCode", "()I"), constructorKey = key("<init>", "()V");
   private final ArrayTypes arrayTypes = new ArrayTypes();
@@ -198,10 +198,9 @@ final class Vm {
   }
 
   MethodKey key(String name, String descriptor) {
-    Map<String, MethodKey> names = keys.get(descriptor);
-    if (names == null) names = keys.computeIfAbsent(descriptor, d -> new ConcurrentHashMap<>(4));
-    MethodKey known = names.get(name);
-    return known != null ? known : names.computeIfAbsent(name, n -> new MethodKey(n, descriptor));
+    MethodKey.Named names = keys.get(descriptor);
+    if (names == null) names = keys.computeIfAbsent(descriptor, MethodKey.Named::new);
+    return names.key(name);
   }
 
   /** Asked about the library object behind most arguments. A class value takes dozens of instructions in C1's code. */
@@ -400,9 +399,8 @@ final class Vm {
   }
 
   boolean inApk(String type) {
-    String name = type.substring(1, type.length() - 1);
     DexLinks[] current = path;
-    for (int i = 0; i < current.length - 1; ++i) if (current[i].dex.classDefIndex(name) >= 0) return true;
+    for (int i = 0; i < current.length - 1; ++i) if (current[i].dex.classDefIndexOf(type) >= 0) return true;
     return false;
   }
 
@@ -411,11 +409,10 @@ final class Vm {
     DexClass known = classes.get(type);
     if (known != null) return known;
     if (!type.startsWith("L") || library(type)) return null;
-    String internal = type.substring(1, type.length() - 1);
     if (type.startsWith(GuestDex.PREFIX)) {
       DexLinks source = loaders.source(type);
       if (source == null) return null;
-      DexClass made = new DexClass(this, source.dex, source, source.dex.classDefIndex(internal));
+      DexClass made = new DexClass(this, source.dex, source, source.dex.classDefIndexOf(type));
       DexClass raced = classes.putIfAbsent(type, made);
       return raced == null ? made : raced;
     }
@@ -424,7 +421,7 @@ final class Vm {
     DexLinks[] current = path;
     for (DexLinks l : current) {
       if (kit != (l == links[links.length - 1])) continue;
-      int index = l.dex.classDefIndex(internal);
+      int index = l.dex.classDefIndexOf(type);
       if (index < 0) continue;
       DexClass d = new DexClass(this, l.dex, l, index);
       DexClass raced = classes.putIfAbsent(d.type, d);

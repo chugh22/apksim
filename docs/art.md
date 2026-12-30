@@ -599,13 +599,18 @@ apksim's own. The next launch of the same kind hands its APK (and test APK), opt
 of starting a JVM. It prints, exits and answers Ctrl-C as a cold launch does. On Linux set `APKSIM_STANDBY=1` to have them,
 there also for launches with a window.
 
-Medians of seven headless launches each of the Compose sample, Apple Silicon Mac, JDK 24:
+Command to first frame, medians of seven headless launches each, Apple Silicon Mac, JDK 24, and the default engine on the same Mac:
 
-| | Cold | Warm |
-|---|---:|---:|
-| First frame | 688 ms | 492 ms |
-| Command to exit, with `--exit-after-first-frame` (five alternating pairs) | 1,114 ms | 505 ms |
-| Footprint 5 s after the first frame (three each) | 85 MB | 102 MB |
+| | Cold | Warm | Default engine, cold | Default engine, warm |
+|---|---:|---:|---:|---:|
+| The Compose sample | 652 ms | 405 ms | 688 ms | 275 ms |
+| A clock (Compose) | 423 ms | 167 ms | 753 ms | 305 ms |
+| A notes app (views) | 227 ms | 66 ms | 558 ms | 115 ms |
+| A unit converter (views) | 477 ms | 218 ms | 728 ms | 268 ms |
+
+A large debug build such as the sample still starts later warm than in the default engine, which keeps an app's translated classes
+between launches. ART reads and compiles them anew each time. Command to exit, with `--exit-after-first-frame`, is about as long as to the first frame
+when warm, and 0.4 s longer when cold.
 
 - A standby takes one launch and is then that launch. The next one starts two seconds later. A waiting one has a
   footprint of about 60 MB, and quits after an hour, when `work/art.jar` changes, or when the system runs short of memory.
@@ -818,9 +823,14 @@ interleaved launches of each build, from the tap to the new screen, M-series Mac
 `-XX:-DontCompileHugeMethods` lets the JVM compile what it otherwise interprets for good, a method of more than 8,000 bytes of
 its own code. The compiled form of a large composable is one.
 
-First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: young generations of 12 and
-16 MB, which collect less often and pause longer, two or three C1 threads, lower C1 thresholds, and filling the straight part of
-round-cornered shapes as rectangles.
+First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: filling the straight part of round-cornered
+shapes as rectangles.
+
+Later work on the launch itself took another 8 to 18% off warm ones (the Compose sample 493 to 402 ms, a clock 187 to 159 ms, a unit
+converter 240 to 221 ms, medians of four interleaved pairs). Classes are found by a table of their names, signatures are compared
+without making their text, the 800 call shapes that apps share are in `art.jar`, direct library calls are made on the compiler threads,
+and C1 has two threads and compiles the engine's generated classes after a tenth of the usual number of calls. This costs about 5 MB in a waiting standby
+and 2 to 4 MB in an app.
 
 ## Frames per second
 

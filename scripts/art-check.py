@@ -67,7 +67,7 @@ def test_jar(tmp):
     tests += ["RegionTest", "IdleTrimTest", "ClassArchiveTest", "StatsTest"]
     tests += ["ArtMovieTest", "MovieFramesTest", "SurfaceMovieTest"]
     tests.append("FontsTest")
-    tests.append("HostCodeTest")
+    tests += ["HostCodeTest", "DexIndexTest"]
     tests += ["AdbTest", "DataSlotTest", "ParcelDescriptorTest", "DescriptorChannelTest", "DescriptorStatusTest", "ArtPipeTransferTest", "ParcelRoundTripTest", "GuestDexTest", "NativeActivityTest", "NativeInputTest", "InstrumentationTest"]
     tests.append("FaultsTest")
     tests.append("UnsafeTest")
@@ -115,7 +115,7 @@ def test_jar(tmp):
     font_env = font_test_env(tmp)
     for test in tests:
         required = ["-Dgpu.required=true"] if test == "GpuTest" and os.environ.get("APKSIM_TEST_ART_METAL") == "1" else []
-        extra = [COMPOSE] if test in ("FrameworkTest", "GuestFilesTest", "ComposeTest", "TimerTest", "DatabaseTest") and COMPOSE.exists() else []
+        extra = [COMPOSE] if test in ("FrameworkTest", "GuestFilesTest", "ComposeTest", "TimerTest", "DatabaseTest", "DexIndexTest") and COMPOSE.exists() else []
         subprocess.run([java, "@art/jvm.options", *required, "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art." + test, *extra], check=True, timeout=90,
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)

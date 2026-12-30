@@ -25,10 +25,8 @@ final class Jit {
   /** Code entered at one loop header. Without code: requested, or not possible. */
   record Osr(int pc, CallCode code, Osr next) {}
 
-  private record Request(DexMethod method, int osr) {}
-
   private final Vm vm;
-  private final LinkedBlockingQueue<Request> queue = new LinkedBlockingQueue<>();
+  private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
   /** Methods that ran a while during the launch, compiled when nothing else is waiting. */
   private final ConcurrentLinkedQueue<DexMethod> later = new ConcurrentLinkedQueue<>();
   private volatile boolean used;
@@ -59,7 +57,19 @@ final class Jit {
       }
       m.limit = Long.MAX_VALUE;
     }
-    request(new Request(m, -1));
+    request(() -> compile(m, -1));
+  }
+
+  /** Makes the direct code of a call to the library, which until then goes the general way. */
+  void host(MethodLink link, Object receiver) {
+    request(() -> {
+      try { link.host(receiver); }
+      catch (RuntimeException | LinkageError e) {
+        if (SYNC) throw e;
+        failed.incrementAndGet(); // the call keeps going the general way
+        if (TRACE) e.printStackTrace();
+      }
+    });
   }
 
   /** Somebody uses the app. A test has a guest of its own and is soon over. */
@@ -71,15 +81,16 @@ final class Jit {
     for (int i = 0; i < threads.length; i++) queue.add(IDLE); // wakes a compiler thread that waits
   }
 
-  private static final Request IDLE = new Request(null, -1);
+  private static final Runnable IDLE = () -> {};
 
   /** The next method that a launch left behind, unless it was compiled meanwhile. */
-  private Request left() {
+  private Runnable left() {
     if (!used) return null;
     for (DexMethod m; (m = later.poll()) != null; ) synchronized (m) {
       if (m.limit == Long.MAX_VALUE) continue;
       m.limit = Long.MAX_VALUE;
-      return new Request(m, -1);
+      DexMethod next = m;
+      return () -> compile(next, -1);
     }
     return null;
   }
@@ -91,12 +102,12 @@ final class Jit {
       for (Osr o = m.osr; o != null; o = o.next) if (o.pc == pc) return o.code;
       m.osr = new Osr(pc, null, m.osr);
     }
-    request(new Request(m, pc));
+    request(() -> compile(m, pc));
     return null;
   }
 
-  private void request(Request r) {
-    if (SYNC) { compile(r); return; }
+  private void request(Runnable r) {
+    if (SYNC) { r.run(); return; }
     start();
     queue.add(r);
   }
@@ -119,10 +130,10 @@ final class Jit {
   private void work() {
     try {
       while (!vm.threads.closed) {
-        Request r = queue.poll();
+        Runnable r = queue.poll();
         if (r == null) r = left();
         if (r == null) r = queue.take();
-        if (r != IDLE) compile(r);
+        r.run();
       }
     } catch (InterruptedException e) {
       // Closed.
@@ -144,20 +155,20 @@ final class Jit {
     return constants;
   }
 
-  private void compile(Request r) {
-    DexMethod m = r.method;
+  /** osr: the loop header to enter at, or -1. */
+  private void compile(DexMethod m, int osr) {
     long start = System.nanoTime();
     CallCode code;
     try {
-      JitMethod compiler = JitMethod.of(vm, m, r.osr);
+      JitMethod compiler = JitMethod.of(vm, m, osr);
       byte[] file = compiler.file();
       HANDOFF.set(compiler.constants());
       code = CallShapes.instance(file);
       code.vm = vm;
-      if (r.osr < 0 || !compiler.inlined().isEmpty()) vm.stack.compiled(code.getClass(), r.osr < 0 ? m : null, compiler.inlined());
+      if (osr < 0 || !compiler.inlined().isEmpty()) vm.stack.compiled(code.getClass(), osr < 0 ? m : null, compiler.inlined());
       bytes.addAndGet(file.length);
       methods.incrementAndGet();
-      if (TRACE) System.err.printf("[jit] %s%s %d units, %d bytes, %.2f ms%n", m, r.osr < 0 ? "" : " at " + r.osr,
+      if (TRACE) System.err.printf("[jit] %s%s %d units, %d bytes, %.2f ms%n", m, osr < 0 ? "" : " at " + osr,
           m.insns.length - 1, file.length, (System.nanoTime() - start) / 1e6);
     } catch (JitMethod.Unsupported | IllegalStateException e) {
       failed.incrementAndGet();
@@ -166,8 +177,8 @@ final class Jit {
     } finally {
       nanos.addAndGet(System.nanoTime() - start);
     }
-    if (r.osr >= 0) synchronized (m) {
-      m.osr = new Osr(r.osr, code, m.osr);
+    if (osr >= 0) synchronized (m) {
+      m.osr = new Osr(osr, code, m.osr);
       return;
     }
     synchronized (m) {

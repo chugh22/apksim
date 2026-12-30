@@ -1,11 +1,13 @@
 -XX:+UseSerialGC
 -XX:+UseCompressedOops
 -XX:TieredStopAtLevel=1
--XX:CICompilerCount=1
+-XX:CICompilerCount=2
+-XX:CompileCommand=quiet
+-XX:CompileCommand=CompileThresholdScaling,dev.apksim.art.Compiled*::call,0.1
 -XX:-DontCompileHugeMethods
 -XX:ReservedCodeCacheSize=128m
 -XX:NewRatio=2
--XX:MaxNewSize=24m
+-XX:MaxNewSize=48m
 -Xms16m
 -Xmx512m
 -Xss2m
