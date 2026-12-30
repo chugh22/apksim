@@ -26,7 +26,8 @@ final class GpuCode {
   interface Images { int[] place(Shading.Image image, Rectangle2D used); }
 
   static final int HEADER = 16, BUFFERS = 24;
-  // The header: area x, y, mask row length, a premultiplied color, the paint's alpha, then the matrix from pixels to the paint.
+  // The header: the mask's x, y and row length, a premultiplied color, the paint's alpha, the matrix from pixels to the
+  // paint, then 1 and the first byte for a mask of bytes instead of words.
   int[] uniforms = new int[64];
   int count = HEADER;
   final List<int[]> buffers = new ArrayList<>(); // {memory, word offset}, bound from 1 on
@@ -65,7 +66,7 @@ final class GpuCode {
   /** All but the PRELUDE, which is the same everywhere. A mask is bound first. Without a shading the paint has one color. */
   String program(boolean mask, Shading shading, boolean perspective, boolean faded, Blend.Tone tone, Blend mode, Rectangle2D used) throws Unsupported {
     StringBuilder body = new StringBuilder();
-    if (mask) body.append("  c = b.b1[(at.y - as_type<int>(u[1])) * as_type<int>(u[2]) + at.x - as_type<int>(u[0])];\n  if (c == 0) return under;\n");
+    if (mask) body.append("  c = covered(b.b1, u, (at.y - as_type<int>(u[1])) * as_type<int>(u[2]) + at.x - as_type<int>(u[0]));\n  if (c == 0) return under;\n");
     if (shading == null) body.append("  uint4 s = un(as_type<uint>(u[3]));\n");
     else {
       String paint = shading(shading, used);
@@ -320,6 +321,9 @@ final class GpuCode {
       using namespace metal;
       struct V { float4 p [[position]]; };
       static uint4 un(uint p) { return uint4(p >> 16 & 255, p >> 8 & 255, p & 255, p >> 24); }
+      static uint covered(device const uint *m, constant float *u, int i) {
+        return as_type<int>(u[14]) == 0 ? m[i] : ((device const uchar *) m)[as_type<int>(u[15]) + i];
+      }
       static uint4 mul(uint4 a, uint4 b) { uint4 v = a * b + 128; return (v + (v >> 8)) >> 8; }
       static uint mul(uint a, uint b) { uint v = a * b + 128; return (v + (v >> 8)) >> 8; }
       static uint4 scale(uint4 c, uint a) { return mul(c, uint4(a)); }

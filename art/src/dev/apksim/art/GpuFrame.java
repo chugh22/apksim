@@ -102,6 +102,18 @@ final class GpuFrame {
 
   /** GuestCanvas.lay: the pixels of a layer under a mask, or under all of the area without one. */
   void draw(Layer to, Rectangle area, int[] mask, Shading shading, Mat t, int paint, float alpha, Blend.Tone tone, Blend mode) {
+    draw(to, area, mask, null, 0, 0, shading, t, paint, alpha, tone, mode);
+  }
+
+  /** Coverage that was drawn before, for {@link #draw}, or null. */
+  Gpu.Cover cover(Object key, int width, int height, java.util.function.Supplier<int[]> draw) {
+    if (failure != null || width <= 0 || height <= 0 || (long) width * height > Gpu.COVER) return null;
+    try { return gpu.cover(key, width, height, draw); }
+    catch (Gpu.Failed e) { failure = e; return null; }
+  }
+
+  /** With a mask, or kept coverage whose corner is at x, y. */
+  void draw(Layer to, Rectangle area, int[] mask, Gpu.Cover kept, int x, int y, Shading shading, Mat t, int paint, float alpha, Blend.Tone tone, Blend mode) {
     if (failure != null) return;
     try {
       int fade = Math.round((shading == null ? 255 : paint) * alpha);
@@ -114,7 +126,11 @@ final class GpuFrame {
       int solid = shading == null ? Blend.scale(Blend.premultiply(paint), fade) : 0;
       if (mode == Blend.SRC_OVER && shading == null && solid == 0) return;
       if (taken > FULL) flush();
-      int[] cover = mask == null ? null : put(mask, 0, area.width * area.height);
+      int[] cover = kept != null ? new int[]{kept.memory.id, 0, x, y, kept.width, 1, kept.offset} : null;
+      if (mask != null) {
+        int[] at = put(mask, 0, area.width * area.height);
+        cover = new int[]{at[0], at[1], area.x, area.y, area.width, 0, 0};
+      }
       if (!program(to, area, cover, shading, inverse, solid, fade, tone, mode)) {
         // Colors worked out here, the rest there.
         fallbacks++;
@@ -159,10 +175,11 @@ final class GpuFrame {
   /** False when the paint has no program. */
   private boolean program(Layer to, Rectangle area, int[] mask, Shading shading, Mat inverse, int solid, int fade, Blend.Tone tone, Blend mode) {
     GpuCode code = new GpuCode((image, seen) -> place(to, image, seen));
-    if (mask != null) code.mask(mask[0], mask[1]);
-    code.uniforms[0] = area.x;
-    code.uniforms[1] = area.y;
-    code.uniforms[2] = area.width;
+    if (mask != null) {
+      code.mask(mask[0], mask[1]);
+      System.arraycopy(mask, 2, code.uniforms, 0, 3);
+      System.arraycopy(mask, 5, code.uniforms, 14, 2);
+    }
     code.uniforms[3] = solid;
     code.uniforms[4] = fade;
     boolean bent = false;

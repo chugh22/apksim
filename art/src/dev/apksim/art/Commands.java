@@ -472,6 +472,7 @@ final class Commands {
         }
         return "maxfps " + fw.maxFps;
       }
+      case "renderer" -> { return Gpu.status(); }
       case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames)"; }
       case "fps" -> {
         long end = System.nanoTime();

@@ -705,10 +705,38 @@ final class GuestCanvas implements AutoCloseable {
     Rectangle area = outset(device.getBounds2D()).intersection(state.clip);
     if (area.isEmpty()) return;
     Rectangle whole = device instanceof Rectangle r ? r : frame != null && device instanceof Rectangle2D r && whole(r) ? r.getBounds() : null;
+    if (frame != null && (whole == null || !whole.contains(area)) && plain(area)) {
+      Rectangle all = outset(device.getBounds2D());
+      if (kept(area, all.x, all.y, all.width, all.height, () -> MaskKey.of(device, all, aa ? 0 : -1, ""), () -> borrowed(device, all, aa), shading, t, paint, tone, mode)) return;
+    }
     int[] mask = whole != null && whole.contains(area) ? null : borrowed(device, area, aa);
     blend(area, mask, shading, t, paint, tone, mode);
     Scratch.give(mask);
   }
+
+  /** Whether no clip but the rectangle cuts into an area. */
+  private boolean plain(Rectangle area) {
+    for (Soft s = state.soft; s != null; s = s.next) if (s.outside ? s.shape.intersects(area) : !s.shape.contains(area)) return false;
+    return true;
+  }
+
+  /** On the GPU: draws with coverage from an earlier time, if there is any. The key and the mask have nothing to do with where it is. */
+  private boolean kept(Rectangle area, int x, int y, int w, int h, java.util.function.Supplier<Object> key, java.util.function.Supplier<int[]> mask,
+                       Shading shading, Mat t, int paint, Blend.Tone tone, Blend mode) {
+    if ((long) w * h > Gpu.COVER) return false;
+    Gpu.Cover cover = frame.cover(key.get(), w, h, mask);
+    if (cover != null) frame.draw((GpuFrame.Layer) target, area, null, cover, x, y, shading, t, paint, alpha, tone, mode);
+    return cover != null;
+  }
+
+  /** Text, by the part of its place that its pixels depend on. */
+  private record TextKey(java.awt.font.GlyphVector glyphs, double a, double b, double c, double d, long x, long y, Rectangle at) {
+    @Override public boolean equals(Object o) { // a vector's own equals compares every glyph
+      return o instanceof TextKey k && k.glyphs == glyphs && k.a == a && k.b == b && k.c == c && k.d == d && k.x == x && k.y == y && k.at.equals(at);
+    }
+    @Override public int hashCode() { return System.identityHashCode(glyphs) * 31 + Double.hashCode(a + 3 * b) + Long.hashCode(x * 1031 + y); }
+  }
+  private record ShadeKey(double l, double t, double r, double b, double radius, double fade, double most) {}
 
   private static boolean whole(Rectangle2D r) {
     return r.getX() == Math.rint(r.getX()) && r.getY() == Math.rint(r.getY()) && r.getWidth() == Math.rint(r.getWidth()) && r.getHeight() == Math.rint(r.getHeight());
@@ -1117,8 +1145,15 @@ final class GuestCanvas implements AutoCloseable {
         AffineTransform all = new AffineTransform(t);
         all.concatenate(place);
         if (frame != null) {
+          double x = Math.floor(all.getTranslateX()), y = Math.floor(all.getTranslateY());
+          int argb = tone == null ? ink.color : tone.color(ink.color);
+          if (plain(visible) && kept(visible, bounds.x, bounds.y, bounds.width, bounds.height,
+              () -> new TextKey(glyphs, all.getScaleX(), all.getShearX(), all.getShearY(), all.getScaleY(),
+                  Math.round((all.getTranslateX() - x) * 256), Math.round((all.getTranslateY() - y) * 256),
+                  new Rectangle(bounds.x - (int) x, bounds.y - (int) y, bounds.width, bounds.height)),
+              () -> letters(glyphs, all, bounds), null, null, argb, null, Blend.SRC_OVER)) return;
           int[] cover = letters(glyphs, all, visible);
-          blend(visible, cover, null, null, tone == null ? ink.color : tone.color(ink.color), null, Blend.SRC_OVER);
+          blend(visible, cover, null, null, argb, null, Blend.SRC_OVER);
           Scratch.give(cover);
           return;
         }
@@ -1260,6 +1295,13 @@ final class GuestCanvas implements AutoCloseable {
     area.add((int) Math.ceil(box[2]), (int) Math.ceil(box[3]));
     area = area.intersection(state.clip);
     if (area.isEmpty() || color >>> 24 == 0) return;
+    if (frame != null && plain(area)) {
+      double x = Math.floor(box[0]), y = Math.floor(box[1]);
+      Rectangle all = new Rectangle((int) x, (int) y, 0, 0);
+      all.add((int) Math.ceil(box[2]), (int) Math.ceil(box[3]));
+      if (kept(area, all.x, all.y, all.width, all.height, () -> new ShadeKey(box[0] - x, box[1] - y, box[2] - x, box[3] - y, box[4], fade, most),
+          () -> Shadows.mask(box, fade, most, all), null, null, color, null, Blend.SRC_OVER)) return;
+    }
     int[] mask = Shadows.mask(box, fade, most, area);
     blend(area, mask, null, null, color, null, Blend.SRC_OVER);
     Scratch.give(mask);

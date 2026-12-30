@@ -285,6 +285,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --allow-native                art only: run trusted APK native code (inside the Mac sandbox by default)
   --es KEY STRING               art only: string extra for the launch intent (repeatable)
   --ez KEY true|false           art only: boolean extra for the launch intent (repeatable)
+  --renderer auto|metal|software
+                                art only: what draws (docs/art.md, "Metal"). auto: shaders and OpenGL ES on the GPU
   --translate-arm64             with --allow-native, force ARM64 interpretation for a multi-ABI APK
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
   --control-token-file FILE     the channel answers only connections that first send `auth` and FILE's token
@@ -773,6 +775,7 @@ ART_BARE=""
 ART_WEBVIEW=""
 ART_NATIVE=""
 ART_TRANSLATE=""
+ART_RENDERER=""
 ART_EXTRAS=""
 ART_DEBUG=""
 ENGINE=""  # not one from the environment: only --engine chooses another
@@ -814,6 +817,9 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --webview) ART_WEBVIEW=1; shift 2 ;;
     --allow-native) ART_NATIVE=1; shift ;;
     --translate-arm64) ART_TRANSLATE=1; shift ;;
+    --renderer)
+      [[ "$2" == auto || "$2" == metal || "$2" == software ]] || { echo "--renderer takes auto, metal or software" >&2; exit 2; }
+      ART_RENDERER="$2"; shift 2 ;;
     --engine)
       case "$2" in apksim) ENGINE="" ;; art|droidsim) ENGINE="$2" ;; *) echo "--engine takes apksim, art or droidsim" >&2; exit 2 ;; esac
       shift 2
@@ -1200,6 +1206,9 @@ done
 if [[ -n "$ART_WEBVIEW" && "$ENGINE" != art ]]; then
   echo "--webview requires --engine art" >&2; exit 2
 fi
+if [[ -n "$ART_RENDERER" && "$ENGINE" != art ]]; then
+  echo "--renderer requires --engine art" >&2; exit 2
+fi
 if [[ -n "$ART_EXTRAS" && "$ENGINE" != art ]]; then
   echo "$ART_EXTRAS requires --engine art" >&2; exit 2
 fi
@@ -1258,7 +1267,7 @@ art_warm() {
       --engine|--activity|--appearance|--font-scale|--setting|--location|--biometrics|--bluetooth|--device|--device-kind) i=$((i + 1)) ;;
       --locale|--timezone|--clock|--anim-scale|--feature|--serial|--build|--prop|--permissions|--sensor|--fold|--broadcast) i=$((i + 1)) ;;
       --timeout|--anr-timeout|--max-fps|--wifi|--cellular|--wifi-signal|--network-profile|--network-host|--audio) i=$((i + 1)) ;;
-      --status-bar|--nav-bar|--window|--window-x|--ui-inspect|--gles|--skip-library) i=$((i + 1)) ;;
+      --status-bar|--nav-bar|--window|--window-x|--ui-inspect|--gles|--renderer|--skip-library) i=$((i + 1)) ;;
       --ez) i=$((i + 2)) ;;
       *) return 0 ;;
     esac

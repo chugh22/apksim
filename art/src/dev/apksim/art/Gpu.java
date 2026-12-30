@@ -28,6 +28,8 @@ abstract class Gpu {
     final IntBuffer ints;
     Memory(int id, int words, IntBuffer ints) { this.id = id; this.words = words; this.ints = ints; }
     abstract void free();
+    /** The same memory by bytes. */
+    abstract java.nio.ByteBuffer bytes();
   }
 
   abstract String name();
@@ -48,11 +50,14 @@ abstract class Gpu {
 
   static synchronized void choose(Renderer r) {
     wanted = r;
-    looked = false;
+    looked = ready = false;
+    slow = 0;
     found = null;
     why = "not asked for";
   }
   static Renderer chosen() { return wanted; }
+  /** The same with the GPU and its pipelines as they are. */
+  static void renderer(Renderer r) { wanted = r; }
 
   /** The GPU, or null. Looks for one the first time something is to be drawn with it. */
   static Gpu get() {
@@ -74,7 +79,51 @@ abstract class Gpu {
   }
 
   /** The GPU for a window's canvas, or null to draw it in software. */
-  static Gpu canvas() { return wanted == Renderer.METAL ? get() : null; }
+  static Gpu canvas() {
+    if (wanted == Renderer.METAL) return get();
+    return wanted == Renderer.AUTO && ready ? get() : null;
+  }
+
+  // In automatic mode a window starts in software: opening Metal and compiling the first programs would delay the first
+  // frame, and most screens are drawn once and then stay. Once its frames are slow, Metal is made ready beside them.
+  private static final double SLOW = 6; // milliseconds of a frame's 8.3 at 120 Hz
+  private static final int OFTEN = 8;
+  static volatile boolean live; // somebody watches the frames
+  private static volatile boolean ready;
+  private static int slow;
+
+  /** How long a frame took in software. */
+  static void took(double millis) {
+    if (!live || ready || wanted != Renderer.AUTO) return;
+    synchronized (Gpu.class) {
+      slow = Math.max(0, slow + (millis > SLOW ? 1 : -1));
+      if (slow < OFTEN || looked && found == null) return;
+      slow = Integer.MIN_VALUE / 2; // once
+    }
+    Thread t = new Thread(() -> {
+      Gpu gpu = get();
+      if (gpu == null) return;
+      try {
+        // What nearly every screen needs: rectangles, shapes, text and pictures.
+        GpuFrame f = new GpuFrame(gpu, 8, 8);
+        java.awt.Rectangle all = new java.awt.Rectangle(8, 8);
+        Mat t0 = new Mat();
+        BufferedImage picture = new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB_PRE);
+        for (int[] mask : new int[][]{null, new int[64]}) {
+          f.draw(f.root, all, mask, null, null, 0xff102030, 1, null, Blend.SRC_OVER);
+          for (int k = 0; k < 2; k++) {
+            Shading.Image s = new Shading.Image(picture, "CLAMP", "CLAMP");
+            s.filter = k == 1;
+            f.draw(f.root, all, mask, s, t0, 255, 1, null, Blend.SRC_OVER);
+          }
+        }
+        f.finish(picture);
+        ready = true;
+      } catch (Failed e) { failed(e); }
+    }, "apksim-art-metal");
+    t.setDaemon(true);
+    t.start();
+  }
 
   /** Software from here on. */
   static synchronized void failed(Failed e) {
@@ -82,11 +131,12 @@ abstract class Gpu {
     System.err.println("[apksim] art: Metal failed, drawing in software from here on: " + e.getMessage());
     why = e.getMessage();
     found = null;
+    ready = false;
   }
 
   /** For the control command {@code renderer}: what draws, and how much of it. */
   static synchronized String status() {
-    String canvas = found != null && wanted == Renderer.METAL ? "metal" : "software";
+    String canvas = found != null && (wanted == Renderer.METAL || ready) ? "metal" : "software";
     String shaders = found != null ? "metal" : wanted == Renderer.AUTO && !looked ? "auto" : "software";
     String out = "canvas=" + canvas + " agsl=" + shaders;
     if (found == null) return out + (why == null ? "" : " reason=" + why.replace(' ', '_'));
@@ -99,8 +149,8 @@ abstract class Gpu {
   double gpuMillis, compileMillis;
 
   private synchronized String counters() {
-    return String.format(java.util.Locale.ROOT, "frames=%d draws=%d cpuSources=%d pipelines=%d compileMs=%.1f gpuMs=%.1f memoryKb=%d",
-        frames, draws, fallbacks, compiled, compileMillis, gpuMillis, bytes >> 10);
+    return String.format(java.util.Locale.ROOT, "frames=%d draws=%d masksKept=%d masksDrawn=%d cpuSources=%d pipelines=%d compileMs=%.1f gpuMs=%.1f memoryKb=%d",
+        frames, draws, kept, drawn, fallbacks, compiled, compileMillis, gpuMillis, bytes >> 10);
   }
 
   // ---- pipelines ----
@@ -176,6 +226,7 @@ abstract class Gpu {
 
   /** Between frames only: a command list names its buffers by number. */
   synchronized void tidy() {
+    turn(PAGES);
     if (imageWords <= IMAGES && !gone()) return;
     for (Iterator<java.util.List<Copy>> i = images.values().iterator(); i.hasNext();) {
       var same = i.next();
@@ -194,6 +245,71 @@ abstract class Gpu {
     return false;
   }
 
+  // ---- coverage that comes again ----
+
+  /** One byte for each pixel of a shape: where its row 0 starts, and its size. */
+  static final class Cover {
+    final Memory memory;
+    final int offset, width, height;
+    Cover(Memory memory, int offset, int width, int height) { this.memory = memory; this.offset = offset; this.width = width; this.height = height; }
+  }
+  private static final class Page {
+    final Memory memory;
+    final java.util.List<Object> keys = new java.util.ArrayList<>();
+    int used;
+    Page(Memory memory) { this.memory = memory; }
+  }
+  private static final int PAGE = 1 << 20, PAGES = 4, SEEN = 1024; // words, pages between frames, keys
+  static final int COVER = 1 << 20; // pixels, more are not kept
+  private final Map<Object, Cover> covers = new HashMap<>();
+  private final ArrayDeque<Page> pages = new ArrayDeque<>();
+  private final LinkedHashMap<Object, Boolean> seen = new LinkedHashMap<>();
+  long kept, drawn;
+
+  /**
+   * The coverage of a shape that was drawn before, kept from its second time on: an animation's shapes come once.
+   * Null the first time, or when there is no room. The key says all that the pixels depend on.
+   */
+  synchronized Cover cover(Object key, int width, int height, java.util.function.Supplier<int[]> draw) {
+    Cover c = covers.get(key);
+    if (c != null) { kept++; return c; }
+    drawn++;
+    int bytes = width * height + 3 & ~3;
+    if (bytes > COVER) return null;
+    if (seen.remove(key) == null) {
+      seen.put(key, true);
+      if (seen.size() > SEEN) { var i = seen.keySet().iterator(); i.next(); i.remove(); }
+      return null;
+    }
+    Page page = pages.peekLast();
+    if (page == null || page.used + bytes > 4 * PAGE) {
+      if (pages.size() >= 2 * PAGES) return null; // a frame that uses them is still open
+      pages.add(page = new Page(allocate(PAGE)));
+      this.bytes += 4L * PAGE;
+    }
+    int[] mask = draw.get();
+    byte[] row = new byte[width];
+    java.nio.ByteBuffer to = page.memory.bytes();
+    for (int y = 0; y < height; y++) {
+      for (int x = 0, at = y * width; x < width; x++) row[x] = (byte) mask[at + x];
+      to.put(page.used + y * width, row, 0, width);
+    }
+    Scratch.give(mask);
+    covers.put(key, c = new Cover(page.memory, page.used, width, height));
+    page.keys.add(key);
+    page.used += bytes;
+    return c;
+  }
+
+  /** The oldest go, but only when no frame is open. */
+  private void turn(int pagesLeft) {
+    while (pages.size() > pagesLeft) {
+      Page p = pages.removeFirst();
+      covers.keySet().removeAll(new java.util.HashSet<>(p.keys));
+      drop(p.memory);
+    }
+  }
+
   int open; // frames being drawn
 
   /** A quiet app keeps no buffers. The compiled pipelines stay. */
@@ -206,6 +322,8 @@ abstract class Gpu {
       for (var same : g.images.values()) for (Copy c : same) g.drop(c.memory);
       g.images.clear();
       g.imageWords = 0;
+      g.turn(0);
+      g.seen.clear();
     }
   }
 }

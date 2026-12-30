@@ -195,6 +195,7 @@ final class Windows {
 
   private BufferedImage composite(List<Win> shown, MovieFrames movie, boolean layer) {
     BufferedImage image = Scratch.image(fw.width, fw.height);
+    long start = System.nanoTime();
     boolean bare = shown.isEmpty() || shown.get(0).phone != null && shown.get(0).phone.floating;
     GuestCanvas.window(image, c -> {
       if (!layer) c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(bare ? 0xff404040 : 0xffffffff));
@@ -205,6 +206,7 @@ final class Windows {
         if (drag != null) drag.draw(c);
       }
     });
+    if (movie == null) Gpu.took((System.nanoTime() - start) / 1e6);
     return image;
   }
 

@@ -65,6 +65,7 @@ public final class Main {
   private int port = -1, timeout, anrTimeout = 5, maxFps = 120;
   private final Vm[] running = new Vm[1];
   private boolean gles = true, moveSharedData;
+  private Gpu.Renderer renderer = Gpu.Renderer.AUTO;
   private boolean once, headless, quit, allowNative, translateArm, noNetwork, snapshot, realtimeClock, debug, traceSamples, launcher;
   private Path traceFile;
   private String preciseWaits;
@@ -396,6 +397,12 @@ public final class Main {
             case "off" -> false;
             default -> throw new IllegalArgumentException("--gles takes on or off");
           };
+          case "--renderer" -> renderer = switch (value) {
+            case "auto" -> Gpu.Renderer.AUTO;
+            case "metal" -> Gpu.Renderer.METAL;
+            case "software" -> Gpu.Renderer.SOFTWARE;
+            default -> throw new IllegalArgumentException("--renderer takes auto, metal or software");
+          };
           case "--shot" -> shot = Path.of(value).toAbsolutePath();
           case "--trace" -> traceFile = Path.of(value).toAbsolutePath();
           case "--rec" -> {
@@ -717,6 +724,7 @@ public final class Main {
   }
 
   private void run() throws Exception {
+    Gpu.choose(renderer);
     long start = ProcessHandle.current().info().startInstant().orElseGet(java.time.Instant::now).toEpochMilli();
     String asked = System.getProperty("apksim.art.t0", System.getenv("APKSIM_T0"));
     if (asked != null) start = Long.parseLong(asked);
@@ -932,6 +940,7 @@ public final class Main {
           if (app.held) System.err.println("[apksim] art: a pre-draw listener still holds the first frame after 15 s");
           if (window == null && shot == null) Scratch.done(app.render()); // time an actual rasterized first frame
           if (window != null) {
+            Gpu.live = true;
             window.show(app, app.render());
             System.err.println("[apksim] window-open " + (System.currentTimeMillis() - start) + " ms");
           }
@@ -1087,6 +1096,7 @@ public final class Main {
     if (translateArm) flags.add("--translate-arm64");
     if (moveSharedData) flags.add("--move-shared-data");
     if (!gles) { flags.add("--gles"); flags.add("off"); }
+    if (renderer != Gpu.Renderer.AUTO) { flags.add("--renderer"); flags.add(renderer.name().toLowerCase(java.util.Locale.ROOT)); }
     for (String lib : skipLibraries) { flags.add("--skip-library"); flags.add(lib); }
     if (!bluetooth) { flags.add("--bluetooth"); flags.add("off"); }
     identity.appendTo(flags);

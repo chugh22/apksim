@@ -94,7 +94,7 @@ final class Behind {
   }
 
   /** Commands that say or change something while the app is not on the screen. */
-  private static final Set<String> ANYTIME = Set.of("config", "display", "frames", "fps", "resume", "home", "lock", "unlock",
+  private static final Set<String> ANYTIME = Set.of("config", "display", "frames", "fps", "renderer", "resume", "home", "lock", "unlock",
       "activity", "stack", "open", "logcat", "stats", "permission", "process-death", "shot", "redraw", "nodes", "ping",
       "jobs", "services", "network", "biometrics", "camera", "sensor", "appearance", "locale", "fontscale", "timezone",
       "animscale", "clock", "system", "tabshell", "settings", "device", "rotate", "launcher", "notifications", "tile",

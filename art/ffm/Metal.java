@@ -74,6 +74,7 @@ final class Metal extends Gpu {
     if (id < 0) throw new Failed("no memory for " + words + " pixels");
     MemorySegment at = ((MemorySegment) call(memory, id)).reinterpret(4L * words);
     return new Memory(id, words, at.asByteBuffer().order(ByteOrder.nativeOrder()).asIntBuffer()) {
+      @Override java.nio.ByteBuffer bytes() { return at.asByteBuffer(); }
       @Override void free() { call(free, id); }
     };
   }

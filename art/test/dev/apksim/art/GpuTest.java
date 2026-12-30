@@ -291,6 +291,18 @@ public final class GpuTest {
     }
     effects();
     Gpu.choose(Gpu.Renderer.METAL);
+    // A window that is slow in software moves to the GPU, one that nobody sees does not.
+    Gpu.choose(Gpu.Renderer.AUTO);
+    for (int i = 0; i < 50; i++) Gpu.took(20);
+    check(Gpu.canvas() == null, "unwatched frames moved to the GPU");
+    Gpu.live = true;
+    for (int i = 0; i < 50; i++) Gpu.took(i % 4 == 0 ? 20 : 2);
+    check(Gpu.canvas() == null && Gpu.status().startsWith("canvas=software"), "a few slow frames moved the window to the GPU");
+    for (int i = 0; i < 50; i++) Gpu.took(20);
+    for (int i = 0; i < 1000 && Gpu.canvas() == null; i++) try { Thread.sleep(10); } catch (InterruptedException e) { throw new AssertionError(e); }
+    check(Gpu.canvas() != null && Gpu.status().startsWith("canvas=metal"), "slow frames stayed in software");
+    Gpu.live = false;
+    Gpu.choose(Gpu.Renderer.METAL);
     // Memory comes back, and layers do not pile up in a long frame.
     for (int i = 0; i < 40; i++) picture(Gpu.Renderer.METAL, scenes().get("layers"));
     Gpu.choose(Gpu.Renderer.METAL);
