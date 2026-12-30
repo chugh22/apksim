@@ -196,15 +196,15 @@ final class Windows {
   private BufferedImage composite(List<Win> shown, MovieFrames movie, boolean layer) {
     BufferedImage image = Scratch.image(fw.width, fw.height);
     boolean bare = shown.isEmpty() || shown.get(0).phone != null && shown.get(0).phone.floating;
-    try (GuestCanvas c = GuestCanvas.window(GuestCanvas.graphics(image), fw.width, fw.height)) {
+    GuestCanvas.window(image, c -> {
       if (!layer) c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(bare ? 0xff404040 : 0xffffffff));
       for (Win w : shown) if (movie == null || !w.removed && movie.get(w.root) != null) w.draw(c, movie);
       if (movie == null) {
-        Magnifiers.draw(magnifiers, image, c);
+        if (!magnifiers.isEmpty()) Magnifiers.draw(magnifiers, c.current(), c);
         selections.draw(c);
         if (drag != null) drag.draw(c);
       }
-    }
+    });
     return image;
   }
 

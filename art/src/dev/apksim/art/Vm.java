@@ -209,6 +209,7 @@ final class Vm {
     ArmRuntime arm = natives.started();
     if (arm != null) arm.mem.trim();
     Scratch.clear();
+    Gpu.idle();
   }
   int loaded() { return classes.size(); }
   static Object ref(Object value) { return value instanceof Integer i && i == 0 ? null : value; }

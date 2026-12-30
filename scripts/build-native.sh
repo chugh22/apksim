@@ -96,6 +96,14 @@ TARGETS = (
         ("-O2", "-fobjc-arc"),
         ("-framework", "Metal", "-framework", "Foundation"),
     ),
+    # The ART engine's Canvas and AGSL (art/ffm/dev/apksim/art/Metal.java).
+    Target(
+        "libartmetal.dylib",
+        ("artmetal.m",),
+        ("-O2", "-fobjc-arc", "-Wall", "-fvisibility=hidden"),
+        ("-framework", "Metal", "-framework", "Foundation"),
+        jni=False,
+    ),
     # ANGLE's compiled shaders kept between launches: loaded with ANGLE (nativegl.c).
     Target(
         "libglcache.dylib",
