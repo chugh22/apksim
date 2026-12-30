@@ -1229,7 +1229,10 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       case Mac.EV_COPIED -> webView.getContext().getSystemService(android.content.ClipboardManager.class)
           .setPrimaryClip(android.content.ClipData.newPlainText(null, s[0]));
       case Mac.EV_TAKE_FOCUS -> moveFocus(n[2] != 0 ? View.FOCUS_LEFT : View.FOCUS_RIGHT, n[2] != 0 ? View.FOCUS_UP : View.FOCUS_DOWN);
-      case Mac.EV_DIALOG -> KnownGaps.used("webview-dialogs", s[0] + "() in a page");
+      case Mac.EV_DIALOG -> {
+        if (n[2] != 0) page.answerBridge(n[2], null);
+        KnownGaps.used("webview-dialogs", s[0] + "() in a page");
+      }
       case Mac.EV_CRASHED -> {
         System.err.println("[apksim] webview: " + (n[2] != 0 ? "no page can be shown: " + s[0] : "the page's process ended"));
         String was = url;

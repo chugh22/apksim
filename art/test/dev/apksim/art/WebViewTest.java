@@ -854,6 +854,8 @@ public final class WebViewTest {
     ports();
     if (Mac.require().name().equals("webkit-macos")) {
       webMessageJsAndTransfer();
+      jsDialogs();
+      dataUriIcon();
       printAdapter();
       supersededErrors();
       navigation();
@@ -861,6 +863,104 @@ public final class WebViewTest {
     }
     web.destroy();
     if (Mac.loading()) throw new AssertionError("still busy after destroy");
+  }
+
+  private void jsDialogs() throws Exception {
+    vm.call(web.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
+    web.loadDataWithBaseURL("https://dialogs.example.test/", "<p>dialogs</p>", "text/html", "utf-8", null);
+    settle();
+
+    // 1. Without WebChromeClient: fallback answers cleanly without hanging WebKit.
+    web.setWebChromeClient(null);
+    expect("false", eval("confirm('no client')"));
+    expect("null", eval("prompt('no client', 'def')"));
+    expect("1", eval("(alert('no client'), 1)"));
+
+    // 2. With WebChromeClient returning false: fallback cancels cleanly.
+    java.util.List<String> seen = new java.util.ArrayList<>();
+    Obj unhandled = vm.valueObject("Landroid/webkit/WebChromeClient;");
+    unhandled.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) {
+        return key.startsWith("onJsAlert(") || key.startsWith("onJsConfirm(") || key.startsWith("onJsPrompt(");
+      }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        seen.add(key.substring(0, key.indexOf('(')) + ":" + words[3]);
+        return 0;
+      }
+    };
+    web.setWebChromeClient(unhandled);
+    expect("false", eval("confirm('declined')"));
+    expect("null", eval("prompt('declined-p', 'd')"));
+    expect("1", eval("(alert('declined-a'), 1)"));
+    if (!seen.contains("onJsConfirm:declined") || !seen.contains("onJsPrompt:declined-p") || !seen.contains("onJsAlert:declined-a"))
+      throw new AssertionError("missing unhandled dialog callbacks: " + seen);
+
+    // 3. With WebChromeClient returning true: confirm(), cancel(), and async prompt confirm(String).
+    boolean[] confirmYes = {true};
+    Obj handled = vm.valueObject("Landroid/webkit/WebChromeClient;");
+    handled.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) {
+        return key.startsWith("onJsAlert(") || key.startsWith("onJsConfirm(") || key.startsWith("onJsPrompt(");
+      }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        if (key.startsWith("onJsAlert(")) {
+          guest.call(words[4], "confirm", "()V");
+          return 1;
+        }
+        if (key.startsWith("onJsConfirm(")) {
+          guest.call(words[4], confirmYes[0] ? "confirm" : "cancel", "()V");
+          return 1;
+        }
+        if (key.startsWith("onJsPrompt(")) {
+          String def = (String) words[4];
+          Object res = words[5];
+          // Answer asynchronously on the main looper to verify non-blocking completion handling.
+          guest.framework.loopers.postMain(() -> guest.call(res, "confirm", "(Ljava/lang/String;)V", "reply:" + def));
+          return 1;
+        }
+        return 0;
+      }
+    };
+    web.setWebChromeClient(handled);
+    expect("1", eval("(alert('ok'), 1)"));
+    expect("true", eval("confirm('delete?')"));
+    confirmYes[0] = false;
+    expect("false", eval("confirm('delete?')"));
+    expect("\"reply:alice\"", eval("prompt('name?', 'alice')"));
+    web.setWebChromeClient(null);
+  }
+
+  private void dataUriIcon() throws Exception {
+    // 1x1 red PNG as base64 data URI.
+    String pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    Obj[] received = {null};
+    Obj[] startedIcon = {null};
+    Obj chrome = vm.valueObject("Landroid/webkit/WebChromeClient;");
+    chrome.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onReceivedIcon("); }
+      @Override public Object call(Vm guest, String key, Object[] words) { received[0] = (Obj) words[2]; return null; }
+    };
+    Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
+    client.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onPageStarted("); }
+      @Override public Object call(Vm guest, String key, Object[] words) { startedIcon[0] = (Obj) words[3]; return null; }
+    };
+    web.setWebChromeClient(chrome);
+    web.setWebViewClient(client);
+    web.loadDataWithBaseURL("https://icon.example.test/",
+        "<html><head><link rel=\"icon\" href=\"data:image/png;base64," + pngB64 + "\"></head><body>icon</body></html>",
+        "text/html", "utf-8", null);
+    until(() -> received[0] != null, "onReceivedIcon for data URI");
+    if (web.getFavicon() != received[0]) throw new AssertionError("getFavicon did not return received icon");
+    if ((int) vm.call(received[0], "getWidth", "()I") != 1 || (int) vm.call(received[0], "getHeight", "()I") != 1)
+      throw new AssertionError("unexpected favicon dimensions");
+    // Subsequent page start receives the last favicon.
+    startedIcon[0] = null;
+    web.loadUrl("about:blank");
+    until(() -> startedIcon[0] != null, "onPageStarted receives previous favicon");
+    if (startedIcon[0] != received[0]) throw new AssertionError("onPageStarted favicon mismatch");
+    web.setWebChromeClient(null);
+    web.setWebViewClient(null);
   }
 
   public static void main(String[] args) throws Exception {

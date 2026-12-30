@@ -20,10 +20,13 @@ import javax.net.ssl.*;
  * WebKit handles the next hop so that the WebViewClient can decline it. */
 final class WebTransport {
   private record Route(String host, int port) {}
+  record ProxyRule(String schemeFilter, String proxyScheme, String host, int port, boolean direct) {}
+  record ProxyOverride(List<ProxyRule> rules, List<String> bypassRules, boolean reverseBypass) {}
   enum Reason { UNKNOWN_HOST, UNREACHABLE, OFFLINE, BLOCKED, REFUSED, RESET, TIMED_OUT, BAD_CERTIFICATE, TLS, OTHER }
   record Failure(Reason reason, String message, long at) {}
 
   private final Map<String, Route> routes = new HashMap<>();
+  private volatile ProxyOverride proxyOverride;
   private final Map<String, Failure> failures = new ConcurrentHashMap<>();
   private final Map<String, Long> led = new ConcurrentHashMap<>();
   private SSLSocketFactory tls;
@@ -65,6 +68,136 @@ final class WebTransport {
   }
 
   void forgetFailures() { failures.clear(); }
+
+  void setProxyOverride(String[][] rawRules, String[] rawBypass, boolean reverseBypass) {
+    if (rawRules == null) throw new Vm.Thrown(new IllegalArgumentException("proxyRules must not be null"));
+    List<ProxyRule> rules = new ArrayList<>(rawRules.length);
+    for (String[] entry : rawRules) {
+      if (entry == null || entry.length != 2 || entry[0] == null || entry[1] == null)
+        throw new Vm.Thrown(new IllegalArgumentException("Invalid proxy rule"));
+      String filter = entry[0].trim().toLowerCase(Locale.ROOT);
+      if (!filter.equals("*") && !filter.equals("http") && !filter.equals("https"))
+        throw new Vm.Thrown(new IllegalArgumentException("Invalid proxy scheme filter: " + entry[0]));
+      String target = entry[1].trim();
+      if (target.equalsIgnoreCase("direct://")) {
+        rules.add(new ProxyRule(filter, "direct", "", -1, true));
+        continue;
+      }
+      try {
+        String normalized = target.contains("://") ? target : "http://" + target;
+        URI uri = URI.create(normalized);
+        String pScheme = uri.getScheme() == null ? "http" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String pHost = uri.getHost();
+        if (pHost == null || pHost.isEmpty()) throw new IllegalArgumentException("Missing proxy host: " + target);
+        int pPort = uri.getPort();
+        if (pPort < 0) pPort = pScheme.equals("https") ? 443 : pScheme.startsWith("socks") ? 1080 : 80;
+        if (pPort <= 0 || pPort > 65535) throw new IllegalArgumentException("Invalid proxy port: " + target);
+        rules.add(new ProxyRule(filter, pScheme, host(pHost), pPort, false));
+      } catch (IllegalArgumentException e) {
+        throw new Vm.Thrown(new IllegalArgumentException("Invalid proxy URL: " + target, e));
+      }
+    }
+    List<String> bypass = new ArrayList<>();
+    if (rawBypass != null) {
+      for (String b : rawBypass) {
+        if (b == null || b.trim().isEmpty())
+          throw new Vm.Thrown(new IllegalArgumentException("Invalid bypass rule"));
+        bypass.add(b.trim());
+      }
+    }
+    proxyOverride = new ProxyOverride(List.copyOf(rules), List.copyOf(bypass), reverseBypass);
+  }
+
+  void clearProxyOverride() { proxyOverride = null; }
+  ProxyOverride proxyOverride() { return proxyOverride; }
+
+  ProxyRule selectProxy(String scheme, String targetHost, int targetPort) {
+    ProxyOverride cfg = proxyOverride;
+    if (cfg == null || cfg.rules().isEmpty()) return null;
+    String sc = scheme == null ? "http" : scheme.toLowerCase(Locale.ROOT);
+    String h = host(targetHost);
+    boolean subtractLoopback = false;
+    boolean matchedBypass = false;
+    for (String rule : cfg.bypassRules()) {
+      if (rule.equalsIgnoreCase("<-loopback>")) {
+        subtractLoopback = true;
+      } else if (matchesBypass(rule, sc, h, targetPort)) {
+        matchedBypass = true;
+      }
+    }
+    if (cfg.reverseBypass()) {
+      if (!matchedBypass) return null;
+    } else {
+      if (matchedBypass) return null;
+      if (!subtractLoopback && isLoopbackHost(h)) return null;
+    }
+    for (ProxyRule r : cfg.rules()) {
+      if (r.schemeFilter().equals("*") || r.schemeFilter().equals(sc)) {
+        return r.direct() ? null : r;
+      }
+    }
+    return null;
+  }
+
+  private static boolean isLoopbackHost(String h) {
+    return h.equals("localhost") || h.endsWith(".localhost") || h.equals("127.0.0.1") || h.equals("::1");
+  }
+
+  private static boolean matchesBypass(String rule, String scheme, String h, int port) {
+    String r = rule.toLowerCase(Locale.ROOT);
+    if (r.equals("*")) return true;
+    if (r.equals("<local>")) return h.indexOf('.') < 0 || isLoopbackHost(h);
+    int schemeSep = r.indexOf("://");
+    if (schemeSep > 0) {
+      String ruleScheme = r.substring(0, schemeSep);
+      if (!ruleScheme.equals(scheme)) return false;
+      r = r.substring(schemeSep + 3);
+    }
+    int rulePort = -1;
+    if (r.startsWith("[")) {
+      int close = r.indexOf(']');
+      if (close > 0) {
+        if (close + 1 < r.length() && r.charAt(close + 1) == ':') {
+          try { rulePort = Integer.parseInt(r.substring(close + 2)); } catch (NumberFormatException ignored) { return false; }
+        }
+        r = r.substring(1, close);
+      }
+    } else {
+      int colon = r.lastIndexOf(':');
+      if (colon > 0 && r.indexOf(':') == colon) {
+        try { rulePort = Integer.parseInt(r.substring(colon + 1)); } catch (NumberFormatException ignored) { return false; }
+        r = r.substring(0, colon);
+      }
+    }
+    if (rulePort != -1 && rulePort != port) return false;
+    if (r.startsWith("*.")) {
+      String suffix = r.substring(1);
+      return h.endsWith(suffix) || h.equals(r.substring(2));
+    }
+    if (r.startsWith(".")) return h.endsWith(r);
+    if (r.contains("*")) {
+      String regex = Pattern.quote(r).replace("*", "\\E.*\\Q");
+      return h.matches(regex);
+    }
+    return h.equals(r);
+  }
+
+  private static void tunnelConnect(Socket socket, String targetHost, int targetPort) throws IOException {
+    String authority = targetHost.indexOf(':') >= 0 ? "[" + targetHost + "]:" + targetPort : targetHost + ":" + targetPort;
+    String req = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\nProxy-Connection: Keep-Alive\r\n\r\n";
+    OutputStream out = socket.getOutputStream();
+    out.write(req.getBytes(StandardCharsets.ISO_8859_1));
+    out.flush();
+    InputStream in = socket.getInputStream();
+    String first = line(in, 8192);
+    if (!first.matches("HTTP/1[.][01] 2[0-9][0-9]( .*|)")) {
+      throw new IOException("Proxy CONNECT failed: " + first);
+    }
+    for (;;) {
+      String hdr = line(in, 8192);
+      if (hdr.isEmpty()) break;
+    }
+  }
 
   private static String key(String host, int port) { return host(host) + ":" + port; }
 
@@ -143,7 +276,10 @@ final class WebTransport {
       throw new TransportException(-1009, "offline");
     }
     boolean secure = url.getProtocol().equals("https");
-    Route route = routes.getOrDefault(host, new Route(host, port));
+    ProxyRule proxyRule = selectProxy(url.getProtocol(), host, port);
+    Route route = proxyRule != null
+        ? routes.getOrDefault(proxyRule.host(), new Route(proxyRule.host(), proxyRule.port()))
+        : routes.getOrDefault(host, new Route(host, port));
     Socket socket = new Socket(Proxy.NO_PROXY);
     try {
       track.accept(socket);
@@ -151,6 +287,8 @@ final class WebTransport {
       Traffic traffic = new Traffic(vm);
       int timeout = traffic.connect(TIMEOUT);
       socket.connect(new InetSocketAddress(route.host, route.port < 0 ? port : route.port), timeout);
+      socket.setSoTimeout(TIMEOUT);
+      if (proxyRule != null) tunnelConnect(socket, url.getHost(), port);
       socket.setSoTimeout(0);
       if (secure) {
         SSLSocketFactory factory = tls == null ? (SSLSocketFactory) SSLSocketFactory.getDefault() : tls;
@@ -252,7 +390,10 @@ final class WebTransport {
     boolean secure = url.getProtocol().equals("https");
     if ((!secure && !url.getProtocol().equals("http")) || !method.matches("[A-Za-z-]+") || method.equalsIgnoreCase("CONNECT")
         || !address.chars().allMatch(c -> c > 32 && c < 127)) throw new TransportException(-1000, "bad url");
-    Route route = routes.getOrDefault(host, new Route(host, port));
+    ProxyRule proxyRule = selectProxy(url.getProtocol(), host, port);
+    Route route = proxyRule != null
+        ? routes.getOrDefault(proxyRule.host(), new Route(proxyRule.host(), proxyRule.port()))
+        : routes.getOrDefault(host, new Route(host, port));
     Socket socket = new Socket(Proxy.NO_PROXY);
     try {
       track.accept(socket);
@@ -264,6 +405,9 @@ final class WebTransport {
       int timeout = traffic.connect(TIMEOUT);
       socket.connect(new InetSocketAddress(route.host, route.port < 0 ? port : route.port), timeout);
       socket.setSoTimeout(TIMEOUT);
+      if (proxyRule != null && secure) {
+        tunnelConnect(socket, url.getHost(), port);
+      }
       if (secure) {
         SSLSocketFactory factory = tls == null ? (SSLSocketFactory) SSLSocketFactory.getDefault() : tls;
         SSLSocket layer = (SSLSocket) factory.createSocket(socket, host, port, true);
@@ -275,7 +419,10 @@ final class WebTransport {
       }
       OutputStream out = traffic.output(socket.getOutputStream());
       String path = url.getFile();
-      StringBuilder head = new StringBuilder(method).append(' ').append(path.startsWith("/") ? path : "/" + path)
+      String reqTarget = proxyRule != null && !secure
+          ? "http://" + url.getHost() + (port != url.getDefaultPort() ? ":" + port : "") + (path.startsWith("/") ? path : "/" + path)
+          : (path.startsWith("/") ? path : "/" + path);
+      StringBuilder head = new StringBuilder(method).append(' ').append(reqTarget)
           .append(" HTTP/1.1\r\nHost: ").append(url.getHost());
       if (port != url.getDefaultPort()) head.append(':').append(port);
       boolean hasRange = headers.keySet().stream().anyMatch("Range"::equalsIgnoreCase);

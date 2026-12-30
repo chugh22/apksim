@@ -409,9 +409,18 @@ final class WebRequests {
 
   // ---- Response conversion, range slicing, streaming ----
 
-  private record Answer(int status, String reason, Map<String, String> headers, InputStream body, boolean sized) {}
+  static final class Answer {
+    final int status;
+    final String reason;
+    final Map<String, String> headers;
+    final InputStream body;
+    final boolean sized;
+    Answer(int status, String reason, Map<String, String> headers, InputStream body, boolean sized) {
+      this.status = status; this.reason = reason; this.headers = headers; this.body = body; this.sized = sized;
+    }
+  }
 
-  private static Answer answer(Vm vm, Obj r) {
+  static Answer answer(Vm vm, Obj r) {
     Object data = vm.call(r, "getData", "()Ljava/io/InputStream;");
     boolean nothing = data == null;
     int code = (int) vm.call(r, "getStatusCode", "()I");

@@ -49,6 +49,30 @@ final class KitNatives {
         ((Web) ((Vm.Obj) a[0]).data).replyWebMessage((int) a[1], (String) Interpreter.identity(a[2]), (String) Interpreter.identity(a[3]));
         yield null;
       }
+      case Web.GLUE + ".setProxyOverride([[Ljava/lang/String;[Ljava/lang/String;Z)V" -> {
+        Object[] rawRules = (Object[]) a[0];
+        String[][] rules = rawRules == null ? null : new String[rawRules.length][];
+        if (rawRules != null) {
+          for (int i = 0; i < rawRules.length; i++) {
+            Object[] row = (Object[]) rawRules[i];
+            if (row != null) {
+              rules[i] = new String[row.length];
+              for (int j = 0; j < row.length; j++) rules[i][j] = (String) Interpreter.identity(row[j]);
+            }
+          }
+        }
+        Object[] rawBypass = (Object[]) a[1];
+        String[] bypass = rawBypass == null ? null : new String[rawBypass.length];
+        if (rawBypass != null) {
+          for (int i = 0; i < rawBypass.length; i++) bypass[i] = (String) Interpreter.identity(rawBypass[i]);
+        }
+        vm.webTransport.setProxyOverride(rules, bypass, (int) a[2] != 0);
+        yield null;
+      }
+      case Web.GLUE + ".clearProxyOverride()V" -> {
+        vm.webTransport.clearProxyOverride();
+        yield null;
+      }
       case "Landroid/webkit/WebMessagePort;.nativePost(Landroid/webkit/WebView;IILjava/lang/String;[Landroid/webkit/WebMessagePort;)V" -> {
         ((Web) ((Vm.Obj) a[0]).data).postPortMessage((int) a[1], (int) a[2], (String) Interpreter.identity(a[3]), (Object[]) a[4]);
         yield null;

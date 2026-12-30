@@ -1,6 +1,7 @@
 package dev.apksim.art;
 
 import java.io.*;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
@@ -221,6 +222,110 @@ public final class WebOnlineTest {
     }
   }
 
+  private static void checkProxyOverrideRulesAndRouting() throws Exception {
+    Vm vm = new Vm(List.of(), "dev.apksim.test");
+    vm.nativeWebView = true;
+    vm.network = vm.networkAllowed = true;
+
+    // 1. SupportLibReflectionUtil advertises PROXY_OVERRIDE & PROXY_OVERRIDE_REVERSE_BYPASS and wires ProxyController.
+    Vm.Obj factory = (Vm.Obj) vm.callStatic(Web.GLUE, "createWebViewProviderFactory", "()Ljava/lang/reflect/InvocationHandler;");
+    Method getFeatures = ProxyFactoryStub.class.getMethod("getSupportedFeatures");
+    Object[] feats = (Object[]) vm.call(factory, "invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
+        null, getFeatures, null);
+    Set<String> featSet = new HashSet<>();
+    for (Object f : feats) featSet.add((String) Interpreter.identity(f));
+    if (!featSet.contains("PROXY_OVERRIDE") || !featSet.contains("PROXY_OVERRIDE_REVERSE_BYPASS"))
+      throw new AssertionError("missing proxy features: " + featSet);
+
+    Method getProxy = ProxyFactoryStub.class.getMethod("getProxyController");
+    Vm.Obj controller = (Vm.Obj) vm.call(factory, "invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
+        null, getProxy, null);
+    if (controller == null) throw new AssertionError("null proxy controller");
+
+    // 2. Unit test rule selection, bypass rules, implicit loopback bypass, <-loopback>, and reverseBypass.
+    vm.webTransport.setProxyOverride(
+        new String[][]{{"http", "http://127.0.0.1:8888"}, {"https", "127.0.0.1:8443"}},
+        new String[]{"*.skip.test", "<local>"}, false);
+    WebTransport.ProxyRule r1 = vm.webTransport.selectProxy("http", "example.com", 80);
+    if (r1 == null || !r1.host().equals("127.0.0.1") || r1.port() != 8888) throw new AssertionError("unexpected http proxy: " + r1);
+    WebTransport.ProxyRule r2 = vm.webTransport.selectProxy("https", "example.com", 443);
+    if (r2 == null || !r2.host().equals("127.0.0.1") || r2.port() != 8443) throw new AssertionError("unexpected https proxy: " + r2);
+    expect(null, vm.webTransport.selectProxy("http", "api.skip.test", 80));
+    expect(null, vm.webTransport.selectProxy("http", "intranet", 80)); // <local>
+    expect(null, vm.webTransport.selectProxy("http", "127.0.0.1", 8080)); // implicit loopback bypass
+
+    // <-loopback> allows proxying localhost / 127.0.0.1.
+    vm.webTransport.setProxyOverride(
+        new String[][]{{"*", "http://127.0.0.1:9999"}},
+        new String[]{"<-loopback>"}, false);
+    WebTransport.ProxyRule r3 = vm.webTransport.selectProxy("http", "127.0.0.1", 8080);
+    if (r3 == null || r3.port() != 9999) throw new AssertionError("expected loopback proxied with <-loopback>: " + r3);
+
+    // reverseBypass: only hosts matching bypassRules use the proxy.
+    vm.webTransport.setProxyOverride(
+        new String[][]{{"*", "http://127.0.0.1:9999"}},
+        new String[]{"*.proxied.test"}, true);
+    if (vm.webTransport.selectProxy("http", "a.proxied.test", 80) == null) throw new AssertionError("expected reverse-bypass match");
+    expect(null, vm.webTransport.selectProxy("http", "other.test", 80));
+
+    // direct:// rule bypasses proxy.
+    vm.webTransport.setProxyOverride(new String[][]{{"http", "direct://"}, {"*", "http://127.0.0.1:9999"}}, new String[0], false);
+    expect(null, vm.webTransport.selectProxy("http", "example.com", 80));
+    if (vm.webTransport.selectProxy("https", "example.com", 443) == null) throw new AssertionError("expected https rule after direct://");
+
+    // Invalid rule rejected.
+    boolean badThrew = false;
+    try { vm.webTransport.setProxyOverride(new String[][]{{"ftp", "http://127.0.0.1:8080"}}, new String[0], false); }
+    catch (Vm.Thrown expected) { badThrew = true; }
+    if (!badThrew) throw new AssertionError("expected invalid proxy scheme filter rejected");
+
+    // Clear restores direct routing.
+    vm.webTransport.clearProxyOverride();
+    expect(null, vm.webTransport.selectProxy("http", "example.com", 80));
+  }
+
+  private interface ProxyFactoryStub {
+    String[] getSupportedFeatures();
+    java.lang.reflect.InvocationHandler getProxyController();
+  }
+
+  private static void checkIconCacheLifetimeAndFileTitles() {
+    if (WebIcons.lifetime(Map.of("Cache-Control", "public, max-age=60")) <= 0)
+      throw new AssertionError("expected positive lifetime for public, max-age=60");
+    expect(0L, WebIcons.lifetime(Map.of("Cache-Control", "private, max-age=60")));
+    expect(0L, WebIcons.lifetime(Map.of("Cache-Control", "public, max-age=60, no-store")));
+    expect(0L, WebIcons.lifetime(Map.of("Cache-Control", "public, max-age=60", "Vary", "Cookie")));
+    expect(0L, WebIcons.lifetime(Map.of("Cache-Control", "public, max-age=60", "Set-Cookie", "a=1")));
+    expect(0L, WebIcons.lifetime(Map.of("Cache-Control", "public, max-age=60", "Age", "60")));
+    expect("readme.html", WebHistory.title("", "file:///data/app/readme.html?x=1#top"));
+    expect("example.com/a", WebHistory.title("", "https://example.com/a"));
+    expect("Custom", WebHistory.title("Custom", "file:///data/app/readme.html"));
+  }
+
+  private static void checkWebViewClientMissingOptionalClassResilience() {
+    // A WebViewClient subclass declaring an unused method referencing a missing optional class must not fail loadUrl/asks().
+    Vm vm = new Vm(List.of(), "dev.apksim.test");
+    vm.framework.launch("Landroid/app/Activity;");
+    Vm.Obj activity = vm.framework.stack.element().activity;
+    Vm.Obj peer = vm.construct("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", activity);
+    Web web = (Web) peer.data;
+    // Dynamic.Target client without shouldInterceptRequest works cleanly.
+    Vm.Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
+    client.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onPage"); }
+      @Override public Object call(Vm guest, String key, Object[] words) { return null; }
+    };
+    web.setWebViewClient(client);
+    expect(false, web.asks());
+    web.loadUrl("about:blank");
+    // Unloaded/missing class type on client.type must not crash asks() or loadUrl().
+    Vm.Obj broken = vm.valueObject("Lcom/missing/OptionalWebViewClient;");
+    web.setWebViewClient(broken);
+    expect(false, web.asks()); // must not throw LinkageError / NoClassDefFoundError
+    web.setWebViewClient(null);
+    web.destroy();
+  }
+
   public static void main(String[] args) throws Exception {
     checkLocations();
     checkHosts();
@@ -232,6 +337,9 @@ public final class WebOnlineTest {
     checkNetworkHostAllowedWithoutOnlineWebView();
     checkWebMessageOriginRulesAndPorts();
     checkHeadersAndFramingEdgeCases();
+    checkProxyOverrideRulesAndRouting();
+    checkIconCacheLifetimeAndFileTitles();
+    checkWebViewClientMissingOptionalClassResilience();
     System.out.println("ART online WebView helpers passed");
   }
 }
