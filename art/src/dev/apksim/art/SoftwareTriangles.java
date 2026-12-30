@@ -16,7 +16,7 @@ import java.util.Map;
  * depth and stencil testing, blending, backface culling, and 2D or external texture sampling.
  * Contexts in an EGL share group share shaders, programs, buffers and textures, but keep bindings and VAOs private.
  */
-final class SoftwareTriangles {
+final class SoftwareTriangles implements Gles.Target {
   // Bound guest-controlled transfers before allocating host arrays (also checked by the ARM bridge).
   static final int MAX_IDS = 65536, MAX_BUFFER = 64 << 20, MAX_VERTICES = 4 << 20;
   private static final int INVALID_ENUM = 0x500, INVALID_VALUE = 0x501, INVALID_OPERATION = 0x502;
@@ -499,7 +499,7 @@ final class SoftwareTriangles {
   }
 
   /** SurfaceTexture binds to the active unit, independently of its 2D binding. */
-  boolean external(int id, Textures.Frame frame) {
+  @Override public boolean external(int id, Textures.Frame frame) {
     synchronized (objects) {
       if (id == 0 || !bindTexture(TEXTURE_EXTERNAL, id)) return false;
       if (frame != null) {
@@ -512,7 +512,7 @@ final class SoftwareTriangles {
     }
   }
 
-  boolean image(int target, Textures.Frame frame) {
+  @Override public boolean image(int target, Textures.Frame frame) {
     synchronized (objects) {
       if (target == TEXTURE_EXTERNAL) return external(boundExternalTexture(), frame);
       TextureObj texture = currentTexture();
@@ -524,7 +524,7 @@ final class SoftwareTriangles {
     }
   }
 
-  void deleteTexture(int id) {
+  @Override public void deleteTexture(int id) {
     synchronized (objects) {
       objects.textures.remove(id);
       for (int u = 0; u < TEXTURE_UNITS; u++) {

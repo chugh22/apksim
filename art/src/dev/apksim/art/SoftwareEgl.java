@@ -8,11 +8,12 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/** Software display for the two Java EGL bindings and translated ARM64 EGL/GLES. Buffers use the same top-down ARGB rows as GuestSurface.
+/** The display of the two Java EGL bindings and of translated ARM64 EGL. Its contexts draw on the GPU ({@link Gles}) or in software, here and
+ * in SoftwareTriangles. Buffers use the same top-down ARGB rows as GuestSurface. The software contexts'
  * ES 2.0/3.0 supports color, depth, stencil, blending, culling, VBO/EBO/VAO, 2D textures and a strict shader subset. */
 final class SoftwareEgl {
   private static final int BAD_ACCESS = 0x3002, BAD_ALLOC = 0x3003, BAD_ATTRIBUTE = 0x3004,
-      BAD_CONFIG = 0x3005, BAD_MATCH = 0x3009, BAD_NATIVE_WINDOW = 0x300b, BAD_SURFACE = 0x300d;
+      BAD_CONFIG = 0x3005, BAD_MATCH = 0x3009, BAD_NATIVE_WINDOW = 0x300b, BAD_SURFACE = 0x300d, CONTEXT_LOST = 0x300e;
   private static final int NONE = 0x3038, WIDTH = 0x3057, HEIGHT = 0x3056, VERSION = 0x3098;
   static final int ES_MAJOR = 3;
   private static final int MAX_SIDE = 4096;
@@ -95,7 +96,7 @@ final class SoftwareEgl {
     }
     try {
       Textures.Frame frame = image.buffers.frame(image.handle);
-      if (frame == null || !c.triangles.image(target, frame)) c.error(0x502);
+      if (frame == null || !c.target().image(target, frame)) c.error(0x502);
     } finally { image.release(); }
   }
 
@@ -115,11 +116,14 @@ final class SoftwareEgl {
   }
   static final class Context extends Handle {
     final int major;
-    final SoftwareTriangles triangles;
+    final SoftwareTriangles triangles; // null on the GPU
+    final Gles.Context gpu; // null in software
+    Gles.Target target() { return gpu != null ? gpu : triangles; }
     final GlFramebuffers fb = new GlFramebuffers();
-    Context(Context share, int major) {
+    Context(Context share, int major, Gles.Context gpu) {
       this.major = major;
-      triangles = new SoftwareTriangles(share == null ? null : share.triangles);
+      this.gpu = gpu;
+      triangles = gpu != null ? null : new SoftwareTriangles(share == null ? null : share.triangles);
     }
     // glGetFloatv returns the clamped values before quantization to the surface's RGBA8.
     final float[] clearColor = new float[4];
@@ -187,6 +191,14 @@ final class SoftwareEgl {
   // went away. Neither its framebuffer nor the guest's discarded snapshots need to stay live.
   private final java.util.Set<Pictures> windows = new java.util.HashSet<>();
 
+  // Surfaces that a context on the GPU has drawn to: their buffers go with the surface or the display.
+  private final Set<Surface> drawn = new HashSet<>();
+
+  private static void releaseGpu(Surface s) {
+    Gles gles = s.gpu == null ? null : Gles.opened();
+    if (gles != null) gles.release(s);
+  }
+
   static final class Pictures {
     private java.util.WeakHashMap<Obj, Boolean> retired;
     private boolean closed;
@@ -225,6 +237,7 @@ final class SoftwareEgl {
     }
     int width, height, swap = 0x3095; // EGL_BUFFER_DESTROYED
     int[] pixels;
+    Object gpu; // what a context on the GPU draws into. A swap copies it to the pixels
     float[] depth;
     boolean hasDepth = true, hasStencil = true;
     byte[] stencil;
@@ -263,7 +276,8 @@ final class SoftwareEgl {
     pending.removeIf(c -> {
       for (var entry : bindings.entrySet())
         if (entry.getValue().context.data == c && entry.getKey().isAlive()) return false;
-      c.triangles.release();
+      if (c.gpu != null) c.gpu.release();
+      else c.triangles.release();
       return true;
     });
   }
@@ -339,7 +353,8 @@ final class SoftwareEgl {
   void setError(int code) { errors.get()[0] = code; }
 
   synchronized void releaseThread() {
-    bindings.remove(Thread.currentThread());
+    Binding was = bindings.remove(Thread.currentThread());
+    if (was != null && ((Context) was.context.data).gpu != null) ((Context) was.context.data).gpu.unbind();
     errors.remove();
     if (!pending.isEmpty()) collectContexts();
   }
@@ -349,7 +364,12 @@ final class SoftwareEgl {
   Object call(Vm vm, String name, String type, Object[] a) {
     if (!name.equals("eglGetError")) errors.get()[0] = SUCCESS;
     if (name.equals("eglReleaseThread")) { releaseThread(); return 1; }
+    Binding b = name.equals("eglSwapBuffers") ? binding() : null;
+    Gles.Context gpu = b == null || a[1] != b.draw ? null : ((Context) b.context.data).gpu;
+    // The GPU's picture, before the display is locked: this waits for it.
+    if (gpu != null && ((Surface) b.draw.data).window != null && !gpu.read((Surface) b.draw.data)) return fail(vm, type, CONTEXT_LOST);
     Object out = locked(vm, name, type, a);
+    if (gpu != null && out instanceof Post && !gpu.bind((Surface) b.draw.data, (Surface) b.read.data)) return fail(vm, type, BAD_ALLOC); // the window's new size
     if (out instanceof Post post) {
       // A listener may destroy this very surface. Notify it outside the display lock.
       Surface s = (Surface) ((Obj) a[1]).data;
@@ -405,6 +425,8 @@ final class SoftwareEgl {
           contexts.clear();
           config = null;
           for (Obj obj : exported.values()) if (obj.data instanceof Surface s) s.disconnect();
+          drawn.forEach(SoftwareEgl::releaseGpu);
+          drawn.clear();
           windows.forEach(Pictures::close);
           windows.clear();
           exported.clear();
@@ -447,7 +469,12 @@ final class SoftwareEgl {
           if (a[2] != vm.framework.context.instance(contextType) && !live(a[2], Context.class)) return fail(vm, type, BAD_CONTEXT);
           int version = attr(a, 3, VERSION, 1);
           if (version != 2 && version != 3) return fail(vm, type, BAD_MATCH);
-          Context c = new Context((Context) ((Obj) a[2]).data, version);
+          Context share = (Context) ((Obj) a[2]).data;
+          Gles gles = share == null || share.gpu != null ? Gles.get() : null; // a group shares one kind
+          Gles.Context gpu = gles == null ? null : gles.context(share == null ? null : share.gpu);
+          if (gpu == null && share != null && share.gpu != null) return fail(vm, type, BAD_ALLOC);
+          if (gpu == null && gles != null) Gles.failed("no context");
+          Context c = new Context(share, version, gpu);
           contexts.add(c);
           return make(vm, contextType, c);
         }
@@ -485,6 +512,8 @@ final class SoftwareEgl {
           Handle h = (Handle) ((Obj) a[1]).data;
           if (h instanceof Surface s) {
             s.disconnect();
+            drawn.remove(s);
+            releaseGpu(s);
             if (windows.remove(s.pictures)) s.pictures.close();
           }
           exported.remove(h.id);
@@ -496,6 +525,7 @@ final class SoftwareEgl {
           Obj draw = (Obj) a[1], read = (Obj) a[2], ctx = (Obj) a[3];
           if (ctx == vm.framework.context.instance(contextType)) {
             if (draw != vm.framework.context.instance(surfaceType) || read != draw) return fail(vm, type, BAD_MATCH);
+            if (active != null && ((Context) active.context.data).gpu != null) ((Context) active.context.data).gpu.unbind();
             bindings.remove(me);
             return 1;
           }
@@ -505,6 +535,11 @@ final class SoftwareEgl {
           for (Binding b : bindings.values()) if (b != active && (b.context == ctx || b.draw == draw || b.read == draw
               || b.draw == read || b.read == read)) return fail(vm, type, BAD_ACCESS);
           Context c = (Context) ctx.data;
+          if (c.gpu != null) {
+            if (!c.gpu.bind((Surface) draw.data, (Surface) read.data)) return fail(vm, type, BAD_ALLOC);
+            drawn.add((Surface) draw.data);
+            drawn.add((Surface) read.data);
+          } else if (active != null && ((Context) active.context.data).gpu != null) ((Context) active.context.data).gpu.unbind();
           if (c.first) {
             c.first = false;
             c.viewport[2] = c.w = ((Surface) draw.data).width;
@@ -636,6 +671,8 @@ final class SoftwareEgl {
   }
 
   Object gl(String name, Object[] a) {
+    Gles.Context gpu = currentContext().gpu;
+    if (gpu != null) return gpu.gl(name, a);
     if (name.equals("glReadPixels")) {
       if ((int) a[4] != 0x1908 || (int) a[5] != 0x1401 || !(a[6] instanceof ByteBuffer dest)) return Platform.MISSING;
       readRgba((int) a[0], (int) a[1], (int) a[2], (int) a[3], dest);

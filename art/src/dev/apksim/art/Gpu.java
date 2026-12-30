@@ -43,7 +43,8 @@ abstract class Gpu {
 
   // ---- which one ----
 
-  private static volatile Renderer wanted = Renderer.SOFTWARE; // until a launch chooses: tests of the software canvas stay so
+  private static volatile Renderer wanted = // until a launch chooses: software, so tests of the software canvas stay so
+      Renderer.valueOf(System.getProperty("apksim.art.renderer", "SOFTWARE"));
   private static Gpu found;
   private static boolean looked;
   private static String why = "not asked for";
@@ -138,7 +139,7 @@ abstract class Gpu {
   static synchronized String status() {
     String canvas = found != null && (wanted == Renderer.METAL || ready) ? "metal" : "software";
     String shaders = found != null ? "metal" : wanted == Renderer.AUTO && !looked ? "auto" : "software";
-    String out = "canvas=" + canvas + " agsl=" + shaders;
+    String out = "canvas=" + canvas + " agsl=" + shaders + " " + Gles.status();
     if (found == null) return out + (why == null ? "" : " reason=" + why.replace(' ', '_'));
     return out + " device=" + found.name().replace(' ', '_') + " " + found.counters();
   }
