@@ -646,7 +646,7 @@ def run_suite_b_macos() -> None:
         r = run_real("--verbose")
         check(r.returncode == 0, f"macOS real clean build exits 0 (rc={r.returncode})")
         rebuilt_lines = [l for l in r.stdout.splitlines() if l.startswith("rebuilt")]
-        check(len(rebuilt_lines) == 21, f"macOS real clean build rebuilds all 22 targets (got {len(rebuilt_lines)})")
+        check(len(rebuilt_lines) == 22, f"macOS real clean build rebuilds all 22 targets (got {len(rebuilt_lines)})")
         inodes0 = snapshot_inodes(runtime_dir)
 
         # 2. Unchanged real rebuild
