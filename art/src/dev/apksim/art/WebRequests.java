@@ -73,6 +73,13 @@ final class WebRequests {
 
   static boolean local(String scheme) { return scheme.equals("file") || scheme.equals("content"); }
   static boolean ofTheApk(String path) { return path != null && (path.startsWith("/android_asset/") || path.startsWith("/android_res/")); }
+  static boolean unasked(String url) {
+    if (url == null) return false;
+    if (url.regionMatches(true, 0, "content:", 0, 8)) return true;
+    if (!url.regionMatches(true, 0, "file:", 0, 5)) return false;
+    try { return ofTheApk(new java.net.URI(url).getPath()); }
+    catch (Exception e) { return url.contains("/android_asset/") || url.contains("/android_res/"); }
+  }
 
   // ---- EV_TASK (file:// and content://) ----
 
@@ -91,12 +98,16 @@ final class WebRequests {
             try {
               failed = answerFile(v, key, uri, scheme, path, range);
             } catch (FileNotFoundException | SecurityException e) {
-              if (first || !answerInterceptedFile(v, key, url, range, main, false)) throw e;
+              if (first) throw e;
+              if (!v.asks()) v.leaves(url);
+              if (!answerInterceptedFile(v, key, url, range, main, true)) throw e;
               failed = 0;
             } catch (Vm.Thrown t) {
               Throwable cause = t.getCause();
               if (cause instanceof FileNotFoundException || cause instanceof SecurityException) {
-                if (first || !answerInterceptedFile(v, key, url, range, main, false)) throw (Exception) cause;
+                if (first) throw (Exception) cause;
+                if (!v.asks()) v.leaves(url);
+                if (!answerInterceptedFile(v, key, url, range, main, true)) throw (Exception) cause;
                 failed = 0;
               } else throw t;
             }
@@ -253,7 +264,7 @@ final class WebRequests {
       return NO_BODY;
     }
     String cookie = v.cookieFor(url);
-    try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, url, method, headers, body, cookie,
+    try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), url, method, headers, body, cookie,
         setCookie -> v.keepCookie(url, setCookie), sock -> { try { call.track(sock); } catch (IOException e) { throw new UncheckedIOException(e); } })) {
       String to = WebTransport.redirectTarget(url, res);
       if (to != null) {
@@ -300,7 +311,7 @@ final class WebRequests {
       respHeaders = app.headers;
       if (app.body != null) closeQuietly(app.body);
     } else {
-      try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, url, "OPTIONS", pre, null, null,
+      try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), url, "OPTIONS", pre, null, null,
           ignored -> {}, sock -> { try { call.track(sock); } catch (IOException e) { throw new UncheckedIOException(e); } })) {
         status = res.status();
         respHeaders = res.headers();
@@ -381,7 +392,7 @@ final class WebRequests {
           }
           String current = url;
           String cookie = v.cookieFor(current);
-          try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, current, method, headers, null, cookie,
+          try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), current, method, headers, null, cookie,
               setCookie -> v.keepCookie(current, setCookie), ignored -> {})) {
             String to = WebTransport.redirectTarget(url, res);
             if (to == null) {

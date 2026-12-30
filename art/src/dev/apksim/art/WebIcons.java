@@ -158,7 +158,7 @@ final class WebIcons {
         if (of != page || view.isDestroyed()) return;
         Socket[] tracked = new Socket[1];
         boolean[] setsCookie = new boolean[1];
-        try (WebTransport.Response resp = view.vm.webTransport.fetch(view.vm, current, "GET", headers, null, null,
+        try (WebTransport.Response resp = view.vm.webTransport.fetch(view.vm, view.profileId(), current, "GET", headers, null, null,
             cookie -> setsCookie[0] = true, s -> { tracked[0] = s; open.add(s); })) {
           String location = headerValue(resp.headers(), "Location");
           if (!location.isEmpty() && (resp.status() == 301 || resp.status() == 302 || resp.status() == 303

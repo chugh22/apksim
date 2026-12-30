@@ -51,8 +51,8 @@ public final class SupportLibReflectionUtil {
   private static native void addWebMessageListener(WebView view, String name, String[] rules, InvocationHandler listener);
   private static native void removeWebMessageListener(WebView view, String name);
   private static native void replyWebMessage(WebView view, int gen, String name, String data);
-  private static native void setProxyOverride(String[][] proxyRules, String[] bypassRules, boolean reverseBypass);
-  private static native void clearProxyOverride();
+  private static native void setProxyOverride(CookieManager cookies, String[][] proxyRules, String[] bypassRules, boolean reverseBypass);
+  private static native void clearProxyOverride(CookieManager cookies);
 
   private static InvocationHandler proxyController() {
     return (self, method, args) -> switch (method.getName()) {
@@ -63,7 +63,7 @@ public final class SupportLibReflectionUtil {
         java.util.concurrent.Executor executor = (java.util.concurrent.Executor) args[3];
         boolean reverseBypass = args.length > 4 && Boolean.TRUE.equals(args[4]);
         if (executor == null) throw new IllegalArgumentException("Executor must not be null");
-        setProxyOverride(proxyRules, bypassRules, reverseBypass);
+        setProxyOverride(null, proxyRules, bypassRules, reverseBypass);
         if (listener != null) executor.execute(listener);
         yield null;
       }
@@ -71,7 +71,7 @@ public final class SupportLibReflectionUtil {
         Runnable listener = (Runnable) args[0];
         java.util.concurrent.Executor executor = (java.util.concurrent.Executor) args[1];
         if (executor == null) throw new IllegalArgumentException("Executor must not be null");
-        clearProxyOverride();
+        clearProxyOverride(null);
         if (listener != null) executor.execute(listener);
         yield null;
       }
@@ -285,6 +285,8 @@ public final class SupportLibReflectionUtil {
       services = managers(key);
     }
     CookieManager cookies() { return (CookieManager) services[0]; }
+    android.webkit.ServiceWorkerController workers() { return (android.webkit.ServiceWorkerController) services[1]; }
+    android.webkit.WebStorage storage() { return (android.webkit.WebStorage) services[2]; }
     @Override public Object invoke(Object self, Method method, Object[] args) {
       return switch (method.getName()) {
         case "getName" -> name;
@@ -292,6 +294,25 @@ public final class SupportLibReflectionUtil {
         case "getServiceWorkerController" -> services[1];
         case "getWebStorage" -> services[2];
         case "getGeoLocationPermissions" -> services[3];
+        case "setProxyOverride" -> {
+          String[][] proxyRules = (String[][]) args[0];
+          String[] bypassRules = (String[]) args[1];
+          Runnable listener = (Runnable) args[2];
+          java.util.concurrent.Executor executor = (java.util.concurrent.Executor) args[3];
+          boolean reverseBypass = args.length > 4 && Boolean.TRUE.equals(args[4]);
+          if (executor == null) throw new IllegalArgumentException("Executor must not be null");
+          setProxyOverride(cookies(), proxyRules, bypassRules, reverseBypass);
+          if (listener != null) executor.execute(listener);
+          yield null;
+        }
+        case "clearProxyOverride" -> {
+          Runnable listener = (Runnable) args[0];
+          java.util.concurrent.Executor executor = (java.util.concurrent.Executor) args[1];
+          if (executor == null) throw new IllegalArgumentException("Executor must not be null");
+          clearProxyOverride(cookies());
+          if (listener != null) executor.execute(listener);
+          yield null;
+        }
         default -> throw missing(method.getName());
       };
     }

@@ -550,9 +550,9 @@ public final class WebViewTest {
     String base = "https://example.test/", history = "https://history.test/";
     web.loadDataWithBaseURL(base, "<title>one</title>", "text/html", null, history);
     settle();
-    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + history, "onPageCommitVisible " + base,
+    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + base, "onPageCommitVisible " + base,
         "onPageFinished " + base).toString(), heard.toString());
-    web.reload(); // As in SimWebView, a text load is never a fetched URL.
+    web.reload(); // PR #1614: reloading a text marks isReload=true as on a phone.
     settle();
     String path = vm.storage.tempDir() + "/offline.html";
     String file = "file://" + path;
@@ -572,7 +572,7 @@ public final class WebViewTest {
     web.goForward();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 0, 0, 1, 1, 0, 0]", reloads.toString());
+    expect("[0, 1, 0, 1, 1, 0, 0]", reloads.toString());
     Obj saved = vm.construct("Landroid/os/Bundle;");
     web.saveState(saved);
     web.loadDataWithBaseURL(file, "<title>text</title>", "text/html", null, file);
@@ -585,7 +585,7 @@ public final class WebViewTest {
     web.reload();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1]", reloads.toString());
+    expect("[0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1]", reloads.toString());
     web.setWebViewClient(null);
   }
 
@@ -856,6 +856,9 @@ public final class WebViewTest {
       webMessageJsAndTransfer();
       jsDialogs();
       dataUriIcon();
+      serviceWorkers();
+      pr1614Callbacks();
+      blobHistoryBack();
       printAdapter();
       supersededErrors();
       navigation();
@@ -963,6 +966,188 @@ public final class WebViewTest {
     web.setWebViewClient(null);
   }
 
+  private void serviceWorkers() throws Exception {
+    vm.call(web.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
+    java.util.List<String> swRequests = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    String swCode = """
+        self.addEventListener('install', e => {
+          e.waitUntil(caches.open('v1').then(c => c.put('/app/cached', new Response('from-cache'))));
+        });
+        self.addEventListener('activate', e => { e.waitUntil(clients.claim()); });
+        self.addEventListener('fetch', e => {
+          const p = new URL(e.request.url).pathname;
+          if (p === '/app/hello') e.respondWith(new Response('from-sw:' + p));
+          else if (p === '/app/cached') e.respondWith(caches.match('/app/cached'));
+          else if (p === '/app/upstream') e.respondWith(fetch('/api/sw-upstream'));
+          else if (p === '/app/blocked') e.respondWith(fetch('/api/unintercepted').catch(err => new Response('blocked:' + err.message)));
+        });
+        self.addEventListener('message', e => { e.source.postMessage('pong:' + e.data); });
+        """;
+    Obj swClient = vm.valueObject("Landroid/webkit/ServiceWorkerClient;");
+    swClient.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("shouldInterceptRequest("); }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        String u = (String) guest.call(guest.call(words[1], "getUrl", "()Landroid/net/Uri;"), "toString", "()Ljava/lang/String;");
+        swRequests.add(u);
+        if (u.endsWith("/sw.js")) {
+          Obj in = guest.construct("Ljava/io/ByteArrayInputStream;", "([B)V", (Object) swCode.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          return guest.construct("Landroid/webkit/WebResourceResponse;", "(Ljava/lang/String;Ljava/lang/String;Ljava/io/InputStream;)V", "application/javascript", "utf-8", in);
+        }
+        if (u.endsWith("/api/sw-upstream")) {
+          Obj in = guest.construct("Ljava/io/ByteArrayInputStream;", "([B)V", (Object) "sw-client-intercepted".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          return guest.construct("Landroid/webkit/WebResourceResponse;", "(Ljava/lang/String;Ljava/lang/String;Ljava/io/InputStream;)V", "text/plain", "utf-8", in);
+        }
+        return null;
+      }
+    };
+    Obj swCtrl = WebControllers.Workers.getInstance(vm);
+    vm.call(swCtrl, "setServiceWorkerClient", "(Landroid/webkit/ServiceWorkerClient;)V", swClient);
+
+    web.loadDataWithBaseURL("https://sw.example.test/app/", "<p>sw</p>", "text/html", "utf-8", null);
+    settle();
+    // Register SW, await ready & controller, verify FetchEvent, CacheStorage, SW->ServiceWorkerClient fetch, and postMessage.
+    eval("""
+        window.__swOut = null;
+        (async () => {
+          const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/app/' });
+          await navigator.serviceWorker.ready;
+          const r1 = await (await fetch('/app/hello')).text();
+          const r2 = await (await fetch('/app/cached')).text();
+          const r3 = await (await fetch('/app/upstream')).text();
+          const msg = await new Promise(resolve => {
+            navigator.serviceWorker.addEventListener('message', e => resolve(e.data));
+            navigator.serviceWorker.controller.postMessage('ping');
+          });
+          window.__swOut = [reg.active.state, !!navigator.serviceWorker.controller, r1, r2, r3, msg].join('|');
+        })().catch(e => { window.__swOut = 'ERR:' + e; });
+        0""");
+    awaitScript("window.__swOut !== null");
+    expect("\"activated|true|from-sw:/app/hello|from-cache|sw-client-intercepted|pong:ping\"", eval("window.__swOut"));
+    if (!swRequests.contains("https://sw.example.test/sw.js") || !swRequests.contains("https://sw.example.test/api/sw-upstream"))
+      throw new AssertionError("ServiceWorkerClient.shouldInterceptRequest not invoked as expected: " + swRequests);
+
+    // Navigate to a second page in scope: registered SW auto-boots as controller.
+    web.loadDataWithBaseURL("https://sw.example.test/app/page2", "<p>page2</p>", "text/html", "utf-8", null);
+    settle();
+    expect("true", eval("!!navigator.serviceWorker.controller"));
+    eval("window.__sw2 = null; fetch('/app/hello').then(r => r.text()).then(t => window.__sw2 = t); 0");
+    awaitScript("window.__sw2 !== null");
+    expect("\"from-sw:/app/hello\"", eval("window.__sw2"));
+
+    // ServiceWorkerWebSettings.setBlockNetworkLoads(true) blocks unintercepted SW fetch.
+    Obj swSettings = (Obj) vm.call(swCtrl, "getServiceWorkerWebSettings", "()Landroid/webkit/ServiceWorkerWebSettings;");
+    vm.call(swSettings, "setBlockNetworkLoads", "(Z)V", 1);
+    eval("window.__swBlk = null; fetch('/app/blocked').then(r => r.text()).then(t => window.__swBlk = t); 0");
+    awaitScript("window.__swBlk !== null");
+    String blk = eval("window.__swBlk");
+    if (!blk.startsWith("\"blocked:")) throw new AssertionError("expected blocked SW fetch, got " + blk);
+
+    // Unregister clears controller and registration.
+    eval("window.__unreg = null; navigator.serviceWorker.getRegistration('/app/').then(r => r.unregister()).then(ok => window.__unreg = String(ok) + '|' + !!navigator.serviceWorker.controller); 0");
+    awaitScript("window.__unreg !== null");
+    expect("\"true|false\"", eval("window.__unreg"));
+    vm.call(swCtrl, "setServiceWorkerClient", "(Landroid/webkit/ServiceWorkerClient;)V", (Object) null);
+  }
+
+  private void pr1614Callbacks() throws Exception {
+    java.util.List<String> heard = new java.util.ArrayList<>();
+    Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
+    client.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) {
+        return key.startsWith("onPageStarted(") || key.startsWith("doUpdateVisitedHistory(") || key.startsWith("onPageFinished(");
+      }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        String name = key.substring(0, key.indexOf('('));
+        heard.add(name + ":" + words[2]);
+        return null;
+      }
+    };
+    Obj chrome = vm.valueObject("Landroid/webkit/WebChromeClient;");
+    chrome.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onReceivedTitle("); }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        heard.add("title:" + words[2]);
+        return null;
+      }
+    };
+    web.setWebViewClient(client);
+    web.setWebChromeClient(chrome);
+
+    // 0. Establish a known prior title so untitled page transition is observable.
+    web.loadDataWithBaseURL("https://before.example.test/", "<title>Before</title><p>b</p>", "text/html", "utf-8", null);
+    until(() -> heard.contains("onPageFinished:https://before.example.test/"), "before titled page");
+    heard.clear();
+
+    // 1. Untitled text: doUpdateVisitedHistory receives base URL, onReceivedTitle receives "about:blank".
+    web.loadDataWithBaseURL("https://untitled.example.test/p", "<p>no title</p>", "text/html", "utf-8", null);
+    until(() -> heard.contains("onPageFinished:https://untitled.example.test/p"), "untitled text finished");
+    if (!heard.contains("doUpdateVisitedHistory:https://untitled.example.test/p"))
+      throw new AssertionError("expected visited base URL: " + heard);
+    if (!heard.contains("title:about:blank"))
+      throw new AssertionError("expected untitled onReceivedTitle: " + heard);
+
+    // 2. javascript: base succeeds as a page with callbacks reporting "javascript:1" and getUrl() == "about:blank".
+    heard.clear();
+    web.loadDataWithBaseURL("javascript:1", "<title>Kept</title><p>js-base-body</p>", "text/html", "utf-8", null);
+    until(() -> heard.contains("onPageFinished:javascript:1"), "javascript:1 finished");
+    if (!heard.contains("onPageStarted:javascript:1") || !heard.contains("doUpdateVisitedHistory:javascript:1")
+        || !heard.contains("title:Kept"))
+      throw new AssertionError("unexpected javascript:1 callbacks: " + heard);
+    expect("about:blank", web.getUrl());
+    expect("\"js-base-body\"", eval("document.body.textContent"));
+
+    // 3. WebRequests.unasked classifies android_asset, android_res, and content: correctly.
+    if (!WebRequests.unasked("file:///android_asset/a.html")
+        || !WebRequests.unasked("file:///android_res/raw/a.html")
+        || !WebRequests.unasked("content://pkg/doc")
+        || WebRequests.unasked("file:///data/app/a.html"))
+      throw new AssertionError("WebRequests.unasked mismatch");
+
+    web.setWebViewClient(null);
+    web.setWebChromeClient(null);
+  }
+
+  private void blobHistoryBack() throws Exception {
+    Web b = view();
+    vm.call(b.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
+    java.util.List<String> finished = new java.util.ArrayList<>();
+    Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
+    client.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return key.startsWith("onPageFinished("); }
+      @Override public Object call(Vm guest, String key, Object[] words) { finished.add((String) words[2]); return null; }
+    };
+    b.setWebViewClient(client);
+    b.loadData("<p>seed</p>", "text/html", "utf-8");
+    until(() -> finished.stream().anyMatch(u -> u.startsWith("data:")), "seed loaded");
+    b.loadUrl("about:blank");
+    until(() -> finished.contains("about:blank"), "about:blank loaded");
+    eval(b, "location.href = URL.createObjectURL(new Blob(['<title>Two</title><p>two</p>'], {type:'text/html'})); 0");
+    until(() -> finished.stream().anyMatch(u -> u.startsWith("blob:")), "blob page loaded");
+    eval(b, "history.back(); 0");
+    until(() -> finished.stream().filter("about:blank"::equals).count() >= 2, "history.back to about:blank");
+    expect("about:blank", b.getUrl());
+    b.destroy();
+  }
+
+  private void profileStorageIsolation() throws Exception {
+    Web work = view();
+    vm.call(work.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
+    work.profile("storage-work");
+    Web def = view();
+    vm.call(def.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
+    work.loadDataWithBaseURL(ORIGIN, "<p>w</p>", "text/html", "utf-8", null);
+    def.loadDataWithBaseURL(ORIGIN, "<p>d</p>", "text/html", "utf-8", null);
+    settle();
+    eval(work, "localStorage.setItem('acct', 'work-only'); 0");
+    expect("\"work-only\"", eval(work, "localStorage.getItem('acct')"));
+    expect("null", eval(def, "localStorage.getItem('acct')"));
+    // Clear storage on work profile only.
+    Obj workStorage = (Obj) vm.call(work.profile(null), "storage", "()Landroid/webkit/WebStorage;");
+    vm.call(workStorage, "deleteAllData", "()V");
+    work.destroy();
+    def.destroy();
+  }
+
   public static void main(String[] args) throws Exception {
     Path apk = Path.of("testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk");
     boolean compose = Files.isRegularFile(apk);
@@ -981,7 +1166,10 @@ public final class WebViewTest {
     if (Mac.profiles()) {
       WebViewTest before = new WebViewTest(null);
       byte[] saved;
-      try (var threads = before.vm.threads) { saved = before.profiles(); }
+      try (var threads = before.vm.threads) {
+        saved = before.profiles();
+        before.profileStorageIsolation();
+      }
       finally { Mac.reset(); }
       WebViewTest after = new WebViewTest(null);
       try (var threads = after.vm.threads) { after.restoredProfiles(saved); }

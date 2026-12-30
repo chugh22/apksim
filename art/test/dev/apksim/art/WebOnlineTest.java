@@ -1,7 +1,11 @@
 package dev.apksim.art;
 
+import dev.apksim.dex.DexFile;
+import dev.apksim.webview.Mac;
 import java.io.*;
 import java.lang.reflect.Method;
+import java.net.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
@@ -273,15 +277,97 @@ public final class WebOnlineTest {
     expect(null, vm.webTransport.selectProxy("http", "example.com", 80));
     if (vm.webTransport.selectProxy("https", "example.com", 443) == null) throw new AssertionError("expected https rule after direct://");
 
-    // Invalid rule rejected.
-    boolean badThrew = false;
-    try { vm.webTransport.setProxyOverride(new String[][]{{"ftp", "http://127.0.0.1:8080"}}, new String[0], false); }
-    catch (Vm.Thrown expected) { badThrew = true; }
-    if (!badThrew) throw new AssertionError("expected invalid proxy scheme filter rejected");
+    // Invalid rule and unsupported proxy schemes (e.g. socks://, socks5://) are rejected, never silently downgraded.
+    for (String[][] bad : new String[][][]{
+        {{"ftp", "http://127.0.0.1:8080"}},
+        {{"*", "socks://127.0.0.1:1080"}},
+        {{"*", "socks5://127.0.0.1:1080"}}
+    }) {
+      boolean badThrew = false;
+      try { vm.webTransport.setProxyOverride(bad, new String[0], false); }
+      catch (Vm.Thrown expected) { badThrew = true; }
+      if (!badThrew) throw new AssertionError("expected invalid proxy rule rejected: " + Arrays.toString(bad[0]));
+    }
 
     // Clear restores direct routing.
     vm.webTransport.clearProxyOverride();
     expect(null, vm.webTransport.selectProxy("http", "example.com", 80));
+
+    // 3. Per-profile proxy isolation + ACTUAL loopback HTTP proxy forwarding (not just rule matching!).
+    try (ServerSocket origin = new ServerSocket(0, 10, InetAddress.getLoopbackAddress());
+         ServerSocket proxy = new ServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
+      int originPort = origin.getLocalPort();
+      int proxyPort = proxy.getLocalPort();
+      List<String> proxyRequests = Collections.synchronizedList(new ArrayList<>());
+      Thread originThread = new Thread(() -> {
+        for (int i = 0; i < 4; i++) {
+          try (Socket s = origin.accept()) {
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+            for (String line; (line = r.readLine()) != null && !line.isEmpty(); ) {}
+            s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\ndirect-origin".getBytes(StandardCharsets.ISO_8859_1));
+            s.getOutputStream().flush();
+          } catch (IOException ignored) { break; }
+        }
+      }, "test-origin");
+      Thread proxyThread = new Thread(() -> {
+        for (int i = 0; i < 4; i++) {
+          try (Socket s = proxy.accept()) {
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+            String first = r.readLine();
+            if (first != null) proxyRequests.add(first);
+            for (String line; (line = r.readLine()) != null && !line.isEmpty(); ) {}
+            s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy".getBytes(StandardCharsets.ISO_8859_1));
+            s.getOutputStream().flush();
+          } catch (IOException ignored) { break; }
+        }
+      }, "test-proxy");
+      originThread.setDaemon(true);
+      proxyThread.setDaemon(true);
+      originThread.start();
+      proxyThread.start();
+
+      // Configure profileId=7 with the loopback proxy, leaving profileId=0 (Default) direct.
+      vm.webTransport.setProxyOverride(7L,
+          new String[][]{{"*", "http://127.0.0.1:" + proxyPort}},
+          new String[]{"<-loopback>"}, false);
+      String targetUrl = "http://127.0.0.1:" + originPort + "/ping";
+      URL u = new URL(targetUrl);
+      try (WebTransport.Response r = vm.webTransport.sendHttp(vm, 7L, u, "127.0.0.1", originPort, "GET", Map.of(), null, null, c -> {}, s -> {})) {
+        expect("via-proxy", new String(r.body().readAllBytes(), StandardCharsets.UTF_8));
+      }
+      if (proxyRequests.isEmpty() || !proxyRequests.get(0).equals("GET " + targetUrl + " HTTP/1.1"))
+        throw new AssertionError("proxy did not receive absolute-URI request: " + proxyRequests);
+      // Profile 0 (Default) goes direct to origin, unaffected by profile 7's proxy.
+      try (WebTransport.Response r = vm.webTransport.sendHttp(vm, 0L, u, "127.0.0.1", originPort, "GET", Map.of(), null, null, c -> {}, s -> {})) {
+        expect("direct-origin", new String(r.body().readAllBytes(), StandardCharsets.UTF_8));
+      }
+      // Clearing profile 7's proxy restores direct routing.
+      vm.webTransport.clearProxyOverride(7L);
+      try (WebTransport.Response r = vm.webTransport.sendHttp(vm, 7L, u, "127.0.0.1", originPort, "GET", Map.of(), null, null, c -> {}, s -> {})) {
+        expect("direct-origin", new String(r.body().readAllBytes(), StandardCharsets.UTF_8));
+      }
+
+      // https:// proxy must initiate a TLS handshake (ClientHello 0x16), never plain HTTP.
+      try (ServerSocket tlsProxy = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+        int[] firstByte = {-1};
+        Thread t = new Thread(() -> {
+          try (Socket s = tlsProxy.accept()) {
+            firstByte[0] = s.getInputStream().read();
+          } catch (IOException ignored) {}
+        }, "test-https-proxy");
+        t.setDaemon(true);
+        t.start();
+        vm.webTransport.setProxyOverride(7L,
+            new String[][]{{"*", "https://127.0.0.1:" + tlsProxy.getLocalPort()}},
+            new String[]{"<-loopback>"}, false);
+        try {
+          vm.webTransport.sendHttp(vm, 7L, u, "127.0.0.1", originPort, "GET", Map.of(), null, null, c -> {}, s -> {});
+        } catch (IOException expected) {}
+        t.join(2000);
+        if (firstByte[0] != 0x16) throw new AssertionError("expected TLS ClientHello (0x16) to https:// proxy, got 0x" + Integer.toHexString(firstByte[0]));
+        vm.webTransport.clearProxyOverride(7L);
+      }
+    }
   }
 
   private interface ProxyFactoryStub {
@@ -302,26 +388,47 @@ public final class WebOnlineTest {
     expect("Custom", WebHistory.title("Custom", "file:///data/app/readme.html"));
   }
 
+  // Genuine d8-compiled DEX containing com.test.OptionalClient and com.test.OptionalInterceptClient
+  // (both extending android.webkit.WebViewClient and declaring unusedOptional(com.missing.OptionalDep)
+  // while com.missing.OptionalDep is absent from the DEX — issue #1684).
+  private static final String OPTIONAL_CLIENT_DEX_B64 =
+      "ZGV4CjAzOAAh1S29WKtJuV2wLnWAqleoEQ22cBCnOzWYBAAAcAAAAHhWNBIAAAAAAAAAAAQEAAAQAAAAcAAAAAgAAACwAAAAAwAAANAAAAAAAAAAAAAAAAYAAAD0AAAAAgAAACQBAAA0AwAAZAEAAPYBAAD+AQAAAwIAACgCAABOAgAAaAIAAIgCAACjAgAAvgIAAOICAAD3AgAAFQMAABgDAAAcAwAANAMAAEQDAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAACwAAAAEAAAABAAAA6AEAAAsAAAAHAAAAAAAAAAwAAAAHAAAA8AEAAAMAAQAAAAAABQABAAAAAAAFAAIADgAAAAYAAQAAAAAABgAAAA0AAAAGAAIADgAAAAUAAAABAAAAAwAAAAAAAAAJAAAAAAAAAOMDAAAAAAAABgAAAAEAAAADAAAAAAAAAAoAAAAAAAAA8QMAAAAAAAABAAEAAQAAAM4BAAAEAAAAcBAAAAAADgACAAIAAAAAANIBAAABAAAADgAAAAMAAwAAAAAA1wEAAAIAAAASAREBAQABAAEAAADdAQAABAAAAHAQAAAAAA4AAgACAAAAAADhAQAAAQAAAA4ABAAOAAUBAA4ACQIAAA4ABwAOAAgBAA4AAAACAAAAAgAAAAEAAAAEAAY8aW5pdD4AA0xMTAAjTGFuZHJvaWQvd2Via2l0L1dlYlJlc291cmNlUmVxdWVzdDsAJExhbmRyb2lkL3dlYmtpdC9XZWJSZXNvdXJjZVJlc3BvbnNlOwAYTGFuZHJvaWQvd2Via2l0L1dlYlZpZXc7AB5MYW5kcm9pZC93ZWJraXQvV2ViVmlld0NsaWVudDsAGUxjb20vbWlzc2luZy9PcHRpb25hbERlcDsAGUxjb20vdGVzdC9PcHRpb25hbENsaWVudDsAIkxjb20vdGVzdC9PcHRpb25hbEludGVyY2VwdENsaWVudDsAE09wdGlvbmFsQ2xpZW50LmphdmEAHE9wdGlvbmFsSW50ZXJjZXB0Q2xpZW50LmphdmEAAVYAAlZMABZzaG91bGRJbnRlcmNlcHRSZXF1ZXN0AA51bnVzZWRPcHRpb25hbACcAX5+RDh7ImJhY2tlbmQiOiJkZXgiLCJjb21waWxhdGlvbi1tb2RlIjoiZGVidWciLCJoYXMtY2hlY2tzdW1zIjpmYWxzZSwibWluLWFwaSI6MjYsInNoYS0xIjoiMDg0YTg5MTI2YWUwNTk2YzU5OTE0M2RmNTdhNjU0NjQ2YWYyODMxMyIsInZlcnNpb24iOiI5LjIuNC1kZXYifQAAAAEBAYGABOQCAgH8AgAAAQIDgYAEpAMEAZADAQG8AwAMAAAAAAAAAAEAAAAAAAAAAQAAABAAAABwAAAAAgAAAAgAAACwAAAAAwAAAAMAAADQAAAABQAAAAYAAAD0AAAABgAAAAIAAAAkAQAAASAAAAUAAABkAQAAAyAAAAUAAADOAQAAARAAAAIAAADoAQAAAiAAABAAAAD2AQAAACAAAAIAAADjAwAAABAAAAEAAAAEBAAA";
+
   private static void checkWebViewClientMissingOptionalClassResilience() {
-    // A WebViewClient subclass declaring an unused method referencing a missing optional class must not fail loadUrl/asks().
-    Vm vm = new Vm(List.of(), "dev.apksim.test");
+    // Load the genuine DEX with OptionalClient & OptionalInterceptClient referencing missing com.missing.OptionalDep.
+    DexFile dex = new DexFile(ByteBuffer.wrap(Base64.getDecoder().decode(OPTIONAL_CLIENT_DEX_B64)));
+    Vm vm = new Vm(List.of(dex), "dev.apksim.test");
+    // Prove com.missing.OptionalDep is genuinely absent while OptionalClient declares unusedOptional(OptionalDep).
+    if (vm.definition("Lcom/missing/OptionalDep;") != null)
+      throw new AssertionError("expected com.missing.OptionalDep to be absent");
+    DexClass optDef = vm.definition("Lcom/test/OptionalClient;");
+    if (optDef == null || optDef.declared(vm.key("unusedOptional", "(Lcom/missing/OptionalDep;)V")) == null)
+      throw new AssertionError("expected OptionalClient.unusedOptional(OptionalDep) in DEX");
+    boolean missingThrew = false;
+    try {
+      vm.callStatic("Ljava/lang/Class;", "forName", "(Ljava/lang/String;)Ljava/lang/Class;", "com.missing.OptionalDep");
+    } catch (Vm.Thrown expected) {
+      if (vm.isInstance(expected.value, "Ljava/lang/ClassNotFoundException;")) missingThrew = true;
+    }
+    if (!missingThrew) throw new AssertionError("expected Class.forName(com.missing.OptionalDep) to throw ClassNotFoundException");
+
     vm.framework.launch("Landroid/app/Activity;");
     Vm.Obj activity = vm.framework.stack.element().activity;
     Vm.Obj peer = vm.construct("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", activity);
     Web web = (Web) peer.data;
-    // Dynamic.Target client without shouldInterceptRequest works cleanly.
-    Vm.Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
-    client.data = new Dynamic.Target() {
-      @Override public boolean matches(String key) { return key.startsWith("onPage"); }
-      @Override public Object call(Vm guest, String key, Object[] words) { return null; }
-    };
-    web.setWebViewClient(client);
+
+    // 1. OptionalClient (no shouldInterceptRequest override) loads URL without NoClassDefFoundError and asks() == false.
+    Vm.Obj optClient = vm.construct("Lcom/test/OptionalClient;");
+    web.setWebViewClient(optClient);
     expect(false, web.asks());
     web.loadUrl("about:blank");
-    // Unloaded/missing class type on client.type must not crash asks() or loadUrl().
-    Vm.Obj broken = vm.valueObject("Lcom/missing/OptionalWebViewClient;");
-    web.setWebViewClient(broken);
-    expect(false, web.asks()); // must not throw LinkageError / NoClassDefFoundError
+
+    // 2. OptionalInterceptClient (overrides shouldInterceptRequest AND references missing OptionalDep) -> asks() == true.
+    Vm.Obj optIntercept = vm.construct("Lcom/test/OptionalInterceptClient;");
+    web.setWebViewClient(optIntercept);
+    expect(true, web.asks());
+    web.loadUrl("about:blank");
+
     web.setWebViewClient(null);
     web.destroy();
   }

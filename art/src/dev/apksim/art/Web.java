@@ -44,6 +44,7 @@ final class Web extends Box.Absolute {
   private final WebField webField;
   private final WebSockets webSockets;
   private final WebMessages webMessages;
+  private final WebServiceWorkers webServiceWorkers;
   private final WebIcons webIcons = new WebIcons(this);
   private final WebHistory webHistory = new WebHistory();
   private final List<Entry> textHistory = new ArrayList<>();
@@ -58,6 +59,7 @@ final class Web extends Box.Absolute {
     webField = new WebField(this);
     webSockets = new WebSockets(this);
     webMessages = new WebMessages(this);
+    webServiceWorkers = new WebServiceWorkers(this);
   }
 
   @Override void styled(Attrs a) { focusable = focusInTouch = true; super.styled(a); }
@@ -130,6 +132,10 @@ final class Web extends Box.Absolute {
   private record Failure(Obj peer, int code, String description) implements Hosts.Attached {
     int getErrorCode() { return code; }
     CharSequence getDescription() { return description; }
+  }
+
+  Obj makeRequest(String address, String method, int flags, Map<String, String> headers) {
+    return request(address, method, flags, headers);
   }
 
   private Obj request(String address, String method, int flags, Map<String, String> headers) {
@@ -283,11 +289,22 @@ final class Web extends Box.Absolute {
     if (key == null) return new Object[]{vm.callStatic(COOKIES, "getInstance", "()" + COOKIES),
         WebControllers.Workers.getInstance(vm), Storage.getInstance(vm), Locations.getInstance(vm)};
     Obj jar = vm.construct(COOKIES, "(" + S + ")V", key);
-    Beans.set(jar, "apksimStore", Mac.nextProfile());
-    return new Object[]{jar, new WebControllers.Workers(vm).peer, new Storage(vm).peer, new Locations(vm).peer};
+    long id = Mac.nextProfile();
+    Beans.set(jar, "apksimStore", id);
+    return new Object[]{jar, new WebControllers.Workers(vm).peer, new Storage(vm, id).peer, new Locations(vm).peer};
   }
 
   static long store(Object jar) { return jar == null ? 0 : (long) Beans.value((Obj) jar, "apksimStore", "J"); }
+
+  long profileId() { return store(profileCookies); }
+
+  WebControllers.Workers serviceWorkers() {
+    if (profile != null) {
+      Obj sw = (Obj) vm.call(profile, "workers", "()Landroid/webkit/ServiceWorkerController;");
+      if (sw != null && sw.data instanceof WebControllers.Workers w) return w;
+    }
+    return (WebControllers.Workers) WebControllers.Workers.getInstance(vm).data;
+  }
 
   Obj profile(String name) {
     if (destroyed || name != null && (profile != null || evaluated || loads != 0 || at >= 0 || browser != null))
@@ -324,14 +341,21 @@ final class Web extends Box.Absolute {
   static final class Storage implements Hosts.Peer {
     final Obj peer;
     private final Vm vm;
-    Storage(Vm vm) { this.vm = vm; peer = vm.allocate(STORAGE); peer.data = this; }
+    private final long profileId;
+    Storage(Vm vm) { this(vm, 0L); }
+    Storage(Vm vm, long profileId) {
+      this.vm = vm;
+      this.profileId = profileId;
+      peer = vm.allocate(STORAGE);
+      peer.data = this;
+    }
     static Obj getInstance(Vm vm) { return vm.state(Storage.class, Storage::new).peer; }
     void getOrigins(Object callback) { vm.call(callback, "onReceiveValue", "(Ljava/lang/Object;)V", new HashMap<>()); }
     void getUsageForOrigin(String origin, Object callback) { vm.call(callback, "onReceiveValue", "(Ljava/lang/Object;)V", Interpreter.boxed(0L)); }
     void getQuotaForOrigin(String origin, Object callback) { getUsageForOrigin(origin, callback); }
     void setQuotaForOrigin(String origin, long quota) {}
     void deleteOrigin(String origin) {}
-    void deleteAllData() {}
+    void deleteAllData() { Mac.clearStorage(vm, profileId); }
   }
 
   static final class Locations implements Hosts.Peer {
@@ -356,7 +380,8 @@ final class Web extends Box.Absolute {
   private volatile BrowserProvider.Page browser;
   private BufferedImage picture;
   private int progress = 100, contentWidth, contentHeight;
-  private boolean loading, started, committed, stopping, unfinished, titleSent, painted, paused, destroyed, pageFocused;
+  private boolean loading, started, committed, stopping, unfinished, titleSent, reloaded, painted, paused, destroyed, pageFocused;
+  private String titleHeard, instead;
   private boolean wasAttached, unboundedWidth, unboundedHeight, sentOpenHeight;
   private int sentOpenWidth, loads, errorOf = -1;
   private boolean errorAgain;
@@ -611,6 +636,8 @@ final class Web extends Box.Absolute {
     if (jsEnabled()) {
       String mp = webMessages.script(provider.bridgePrefix(), webMessages.nextGen());
       objects = objects == null ? mp : objects + ";" + mp;
+      String sw = WebServiceWorkers.script(provider.bridgePrefix(), WebServiceWorkers.registry(vm).hasAny(profileId()));
+      objects = objects + ";" + sw;
     }
     if (Mac.artTasks()) {
       String extra = Mac.BODIES + ";" + WebSockets.script(provider.bridgePrefix(), webSockets.nextGen());
@@ -654,6 +681,8 @@ final class Web extends Box.Absolute {
       arrived(true, 0, to, null, 0);
       reportProgress(10);
       webIcons.left();
+      titleSent = reloaded = false;
+      title = "";
       if (client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, to, icon);
       if (destroyed || load != loads) return;
       if (client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, to, 0);
@@ -661,6 +690,7 @@ final class Web extends Box.Absolute {
       if (client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, to);
       if (destroyed || load != loads) return;
       reportProgress(100);
+      if (load == loads) untitled();
       if (client != null) vm.call(client, "onPageFinished", "(" + WEB + S + ")V", peer, to);
     });
   }
@@ -702,7 +732,8 @@ final class Web extends Box.Absolute {
     opened = call.equals("window.open");
     served = base == null && webScheme(scheme(shownUrl));
     updateBusy();
-    p.load(new BrowserProvider.LoadRequest(loads, data, mime, base, userAgent(), buildScript(),
+    instead = base != null && scheme(base).equals("javascript") ? base : null;
+    p.load(new BrowserProvider.LoadRequest(loads, data, mime, instead == null ? base : "about:blank", userAgent(), buildScript(),
         jsEnabled(), darkTheme, formId, item, gone != null, sentHeaders, defaultEncoding()));
     invalidate();
   }
@@ -768,6 +799,7 @@ final class Web extends Box.Absolute {
     if (load != loads || destroyed) return;
     String name = WebErrors.title(vm.system.locale());
     title = name;
+    titleHeard = name;
     if (webHistory.current() != null) webHistory.current().title = name;
     if (!name.equals(errorOver) && chrome != null) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, title);
     if (load == loads && !destroyed && client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, of);
@@ -808,9 +840,18 @@ final class Web extends Box.Absolute {
   private void reportTitle(String t) {
     if (titleSent && t.equals(documentTitle)) return;
     title = documentTitle = t;
+    boolean known = !titleSent && reloaded && t.equals(titleHeard);
     titleSent = true;
     if (coming == null && webHistory.current() != null) webHistory.current().title = t;
-    if (chrome != null && !destroyed) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, t);
+    titleHeard = t;
+    if (chrome != null && !known && !destroyed) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, t);
+  }
+
+  private void untitled() {
+    String name = getTitle();
+    if (titleSent || name == null || name.equals(titleHeard)) return;
+    titleHeard = name;
+    if (chrome != null && !destroyed) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, name);
   }
 
   private void resubmission(Runnable send) {
@@ -944,6 +985,10 @@ final class Web extends Box.Absolute {
         case BrowserProvider.EV_TASK_GONE -> WebRequests.gone(n[2]);
         case BrowserProvider.EV_FETCH -> WebRequests.downloadFile(web, id, s);
         case BrowserProvider.EV_BRIDGE -> {
+          if (s.length > 0 && s[0].startsWith("{\"k\":\"sw\"")) {
+            web.webServiceWorkers.handleBridge(owner, n[2], s[0]);
+            return;
+          }
           if (s.length > 0 && s[0].startsWith("{\"k\":\"ws\"")) {
             if (owner != null) owner.answerBridge(n[2], "");
             Map<String, Object> msg = BrowserJson.parseObject(s[0]);
@@ -989,6 +1034,15 @@ final class Web extends Box.Absolute {
   }
 
   private void event(BrowserProvider.Page owner, int type, long[] n, String[] s) {
+    if (instead != null) switch (type) {
+      case BrowserProvider.EV_COMMITTED, BrowserProvider.EV_STARTED, BrowserProvider.EV_FINISHED,
+           BrowserProvider.EV_STOPPED, BrowserProvider.EV_ERROR -> {
+        if (type == BrowserProvider.EV_COMMITTED && n[2] == 0) instead = null;
+        else if ((type != BrowserProvider.EV_STARTED || n[2] == 0) && s.length > 0 && "about:blank".equals(s[0]))
+          s[0] = instead;
+      }
+      default -> {}
+    }
     if (type == BrowserProvider.EV_ERROR && pendingDownload != null) {
       Runnable then = pendingDownload;
       pendingDownload = null;
@@ -1027,8 +1081,9 @@ final class Web extends Box.Absolute {
           coming = null;
           if (n[2] == 0) dataUrl = null;
           boolean server = fetched(scheme(s[0])) && dataUrl == null;
-          boolean reloaded = n[2] != 0 && server && pageDataUrl == null && asked != null && asked.equals(pageUrl)
-              && (target == null ? form == 0 : target == webHistory.current());
+          reloaded = n[2] != 0 && (server && pageDataUrl == null && asked != null && asked.equals(pageUrl)
+              && (target == null ? form == 0 : target == webHistory.current())
+              || target != null && target == webHistory.current() && (dataUrl != null || scheme(s[0]).equals("data")));
           url = pageUrl = dataUrl == null ? s[0] : dataUrl;
           pageDataUrl = dataUrl;
           pageForm = form;
@@ -1040,9 +1095,9 @@ final class Web extends Box.Absolute {
           arrived(n[2] != 0, n[4], url, dataUrl == null ? null : pendingText, form);
           committed = unfinished = true;
           webIcons.left();
-          String of = url;
+          boolean reload = reloaded;
           if (client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, s[0], icon);
-          if (browser == owner && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, of, reloaded ? 1 : 0);
+          if (browser == owner && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], reload ? 1 : 0);
           if (browser == owner && client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, s[0]);
         }
         case BrowserProvider.EV_FINISHED -> {
@@ -1053,6 +1108,7 @@ final class Web extends Box.Absolute {
           if (unfinished) {
             reportProgress(100);
             if (committed && s.length > 1 && !s[1].isEmpty()) reportTitle(s[1]);
+            else if (committed) untitled();
             int load = loads;
             finished(s[0]);
             if (browser == owner && load == loads && !destroyed) webIcons.finished(owner);
@@ -1074,6 +1130,7 @@ final class Web extends Box.Absolute {
             if (committed || target != null) url = s[0];
             if (mv && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], 0);
             if (n[3] == 0 && client != null) vm.call(client, "onPageFinished", "(" + WEB + S + ")V", peer, s[0]);
+            if (committed) untitled();
             return;
           }
           if (n[2] != loads) return;
@@ -1089,8 +1146,10 @@ final class Web extends Box.Absolute {
           dataUrl = pageDataUrl = null;
           if (anew && client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, s[0], icon);
           if (client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], 0);
-          if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle))
-            vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, getTitle());
+          if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle)) {
+            titleHeard = getTitle();
+            vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, titleHeard);
+          }
           if (ends) finished(s[0]);
           else if (!unfinished) reportProgress(100);
           updateBusy();
@@ -1127,6 +1186,7 @@ final class Web extends Box.Absolute {
         }
         case BrowserProvider.EV_RESOURCE -> {
           if (n[2] == 0) {
+            if (WebRequests.unasked(s[0])) return;
             String sc = scheme(s[0]);
             if (webScheme(sc) && Mac.artTasks()) return; // WebRequests already reported onLoadResource for http(s)
             if (sc.equals("file") && asks() && !WebRequests.ofTheApk(pathOf(s[0]))) return;

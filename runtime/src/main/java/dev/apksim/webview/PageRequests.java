@@ -50,6 +50,8 @@ final class PageRequests {
         return false;
       } catch (NoSuchMethodException e) {
         throw new AssertionError(e);
+      } catch (LinkageError e) {
+        return true;
       }
     });
   }

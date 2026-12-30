@@ -1418,6 +1418,23 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
     [self failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil] of:0 at:urlString(url) before:YES];
     return;
   }
+  // macOS 15 Sequoia (Safari 18 WebKit) terminates the WebContent process on BackForward from blob: to about:blank.
+  if (main && !redirect && action.navigationType == WKNavigationTypeBackForward
+      && [self.there.scheme.lowercaseString isEqualToString:@"blob"]
+      && [urlString(url).lowercaseString isEqualToString:@"about:blank"]
+      && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26) {
+    refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });
+    NSURL *blank = url;
+    __weak SimWebView *me = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      SimWebView *v = me;
+      if (!v || v->destroyed) return;
+      WKNavigation *nav = [v->web loadRequest:[NSURLRequest requestWithURL:blank]];
+      [v begins:nav at:blank];
+      [v changed];
+    });
+    return;
+  }
   if (action.targetFrame && !action.shouldPerformDownload && (mine || inPage || script || empty)) {
     decisionHandler(WKNavigationActionPolicyAllow, preferences);
     return;
@@ -2465,6 +2482,18 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativePrepareProfile(JNIEnv *
       if (whyNot) pagesAreReady();
       else namesAreKept(store->data, ^{ pagesAreReady(); });
     });
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeClearStorage(JNIEnv *env, jclass c, jlong profile) {
+  onMain(^{
+    PageStore *store = storeFor(profile);
+    if (!store || !store->data) return;
+    NSSet<NSString *> *types = [NSSet setWithObjects:
+        WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
+        WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeWebSQLDatabases,
+        WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
+    [store->data removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
   });
 }
 

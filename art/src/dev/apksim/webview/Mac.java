@@ -68,6 +68,10 @@ public final class Mac {
     if (guest == owner) nativeCookiesFilled(profile);
   }
 
+  public static synchronized void clearStorage(Object owner, long profile) {
+    if (guest == owner && provider != null) nativeClearStorage(profile);
+  }
+
   public static synchronized String[] cookies(Object owner, long profile) {
     if (guest != owner) return null;
     String[] fields = nativeCookies(250, profile);
@@ -212,6 +216,7 @@ public final class Mac {
   static native boolean nativeInit(String prefix, String rules, String key, String page, String watch, boolean test);
   static native void nativeReset();
   private static native void nativePrepareProfile(long profile);
+  private static native void nativeClearStorage(long profile);
   private static native void nativeAcceptCookies(boolean accept, long profile);
   private static native boolean nativeCookie(boolean delete, String name, String value, String domain, String path,
       boolean secure, boolean httpOnly, String sameSite, double expires, long profile);

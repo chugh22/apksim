@@ -27,6 +27,7 @@ final class WebTransport {
 
   private final Map<String, Route> routes = new HashMap<>();
   private volatile ProxyOverride proxyOverride;
+  private final Map<Long, ProxyOverride> profileProxies = new ConcurrentHashMap<>();
   private final Map<String, Failure> failures = new ConcurrentHashMap<>();
   private final Map<String, Long> led = new ConcurrentHashMap<>();
   private SSLSocketFactory tls;
@@ -70,6 +71,10 @@ final class WebTransport {
   void forgetFailures() { failures.clear(); }
 
   void setProxyOverride(String[][] rawRules, String[] rawBypass, boolean reverseBypass) {
+    setProxyOverride(0L, rawRules, rawBypass, reverseBypass);
+  }
+
+  void setProxyOverride(long profileId, String[][] rawRules, String[] rawBypass, boolean reverseBypass) {
     if (rawRules == null) throw new Vm.Thrown(new IllegalArgumentException("proxyRules must not be null"));
     List<ProxyRule> rules = new ArrayList<>(rawRules.length);
     for (String[] entry : rawRules) {
@@ -87,10 +92,12 @@ final class WebTransport {
         String normalized = target.contains("://") ? target : "http://" + target;
         URI uri = URI.create(normalized);
         String pScheme = uri.getScheme() == null ? "http" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!pScheme.equals("http") && !pScheme.equals("https"))
+          throw new IllegalArgumentException("Unsupported proxy scheme: " + pScheme);
         String pHost = uri.getHost();
         if (pHost == null || pHost.isEmpty()) throw new IllegalArgumentException("Missing proxy host: " + target);
         int pPort = uri.getPort();
-        if (pPort < 0) pPort = pScheme.equals("https") ? 443 : pScheme.startsWith("socks") ? 1080 : 80;
+        if (pPort < 0) pPort = pScheme.equals("https") ? 443 : 80;
         if (pPort <= 0 || pPort > 65535) throw new IllegalArgumentException("Invalid proxy port: " + target);
         rules.add(new ProxyRule(filter, pScheme, host(pHost), pPort, false));
       } catch (IllegalArgumentException e) {
@@ -105,14 +112,33 @@ final class WebTransport {
         bypass.add(b.trim());
       }
     }
-    proxyOverride = new ProxyOverride(List.copyOf(rules), List.copyOf(bypass), reverseBypass);
+    ProxyOverride parsed = new ProxyOverride(List.copyOf(rules), List.copyOf(bypass), reverseBypass);
+    if (profileId == 0L) proxyOverride = parsed;
+    else profileProxies.put(profileId, parsed);
   }
 
-  void clearProxyOverride() { proxyOverride = null; }
+  void clearProxyOverride() { clearProxyOverride(0L); }
+
+  void clearProxyOverride(long profileId) {
+    if (profileId == 0L) proxyOverride = null;
+    else profileProxies.remove(profileId);
+  }
+
   ProxyOverride proxyOverride() { return proxyOverride; }
+  ProxyOverride proxyOverride(long profileId) {
+    if (profileId != 0L) {
+      ProxyOverride specific = profileProxies.get(profileId);
+      if (specific != null) return specific;
+    }
+    return proxyOverride;
+  }
 
   ProxyRule selectProxy(String scheme, String targetHost, int targetPort) {
-    ProxyOverride cfg = proxyOverride;
+    return selectProxy(0L, scheme, targetHost, targetPort);
+  }
+
+  ProxyRule selectProxy(long profileId, String scheme, String targetHost, int targetPort) {
+    ProxyOverride cfg = proxyOverride(profileId);
     if (cfg == null || cfg.rules().isEmpty()) return null;
     String sc = scheme == null ? "http" : scheme.toLowerCase(Locale.ROOT);
     String h = host(targetHost);
@@ -180,6 +206,16 @@ final class WebTransport {
       return h.matches(regex);
     }
     return h.equals(r);
+  }
+
+  private Socket wrapTls(Socket socket, String sniHost, int port) throws IOException {
+    SSLSocketFactory factory = tls == null ? (SSLSocketFactory) SSLSocketFactory.getDefault() : tls;
+    SSLSocket layer = (SSLSocket) factory.createSocket(socket, sniHost, port, true);
+    SSLParameters parameters = layer.getSSLParameters();
+    parameters.setEndpointIdentificationAlgorithm("HTTPS");
+    layer.setSSLParameters(parameters);
+    layer.startHandshake();
+    return layer;
   }
 
   private static void tunnelConnect(Socket socket, String targetHost, int targetPort) throws IOException {
@@ -265,6 +301,11 @@ final class WebTransport {
 
   Opened openSocket(Vm vm, String httpUrl, String origin, String cookie, String userAgent,
       String wsKey, List<String> protocols, Consumer<Socket> track) throws IOException {
+    return openSocket(vm, 0L, httpUrl, origin, cookie, userAgent, wsKey, protocols, track);
+  }
+
+  Opened openSocket(Vm vm, long profileId, String httpUrl, String origin, String cookie, String userAgent,
+      String wsKey, List<String> protocols, Consumer<Socket> track) throws IOException {
     URL url;
     try { url = new URL(httpUrl); }
     catch (MalformedURLException e) { throw new TransportException(-1000, e); }
@@ -276,7 +317,7 @@ final class WebTransport {
       throw new TransportException(-1009, "offline");
     }
     boolean secure = url.getProtocol().equals("https");
-    ProxyRule proxyRule = selectProxy(url.getProtocol(), host, port);
+    ProxyRule proxyRule = selectProxy(profileId, url.getProtocol(), host, port);
     Route route = proxyRule != null
         ? routes.getOrDefault(proxyRule.host(), new Route(proxyRule.host(), proxyRule.port()))
         : routes.getOrDefault(host, new Route(host, port));
@@ -288,7 +329,13 @@ final class WebTransport {
       int timeout = traffic.connect(TIMEOUT);
       socket.connect(new InetSocketAddress(route.host, route.port < 0 ? port : route.port), timeout);
       socket.setSoTimeout(TIMEOUT);
-      if (proxyRule != null) tunnelConnect(socket, url.getHost(), port);
+      if (proxyRule != null) {
+        if (proxyRule.proxyScheme().equals("https")) {
+          socket = wrapTls(socket, proxyRule.host(), proxyRule.port());
+          track.accept(socket);
+        }
+        tunnelConnect(socket, url.getHost(), port);
+      }
       socket.setSoTimeout(0);
       if (secure) {
         SSLSocketFactory factory = tls == null ? (SSLSocketFactory) SSLSocketFactory.getDefault() : tls;
@@ -374,6 +421,11 @@ final class WebTransport {
 
   Response fetch(Vm vm, String address, String method, Map<String, String> headers, byte[] body,
       String cookie, Consumer<String> keep, Consumer<Socket> track) throws IOException {
+    return fetch(vm, 0L, address, method, headers, body, cookie, keep, track);
+  }
+
+  Response fetch(Vm vm, long profileId, String address, String method, Map<String, String> headers, byte[] body,
+      String cookie, Consumer<String> keep, Consumer<Socket> track) throws IOException {
     URL url;
     try {
       url = new URL(address);
@@ -387,10 +439,16 @@ final class WebTransport {
       record(host, port, Reason.OFFLINE, "offline");
       throw new TransportException(-1009, "offline");
     }
+    return sendHttp(vm, profileId, url, host, port, method, headers, body, cookie, keep, track);
+  }
+
+  Response sendHttp(Vm vm, long profileId, URL url, String host, int port, String method, Map<String, String> headers,
+      byte[] body, String cookie, Consumer<String> keep, Consumer<Socket> track) throws IOException {
+    String address = url.toString();
     boolean secure = url.getProtocol().equals("https");
     if ((!secure && !url.getProtocol().equals("http")) || !method.matches("[A-Za-z-]+") || method.equalsIgnoreCase("CONNECT")
         || !address.chars().allMatch(c -> c > 32 && c < 127)) throw new TransportException(-1000, "bad url");
-    ProxyRule proxyRule = selectProxy(url.getProtocol(), host, port);
+    ProxyRule proxyRule = selectProxy(profileId, url.getProtocol(), host, port);
     Route route = proxyRule != null
         ? routes.getOrDefault(proxyRule.host(), new Route(proxyRule.host(), proxyRule.port()))
         : routes.getOrDefault(host, new Route(host, port));
@@ -405,17 +463,16 @@ final class WebTransport {
       int timeout = traffic.connect(TIMEOUT);
       socket.connect(new InetSocketAddress(route.host, route.port < 0 ? port : route.port), timeout);
       socket.setSoTimeout(TIMEOUT);
+      if (proxyRule != null && proxyRule.proxyScheme().equals("https")) {
+        socket = wrapTls(socket, proxyRule.host(), proxyRule.port());
+        track.accept(socket);
+      }
       if (proxyRule != null && secure) {
         tunnelConnect(socket, url.getHost(), port);
       }
       if (secure) {
-        SSLSocketFactory factory = tls == null ? (SSLSocketFactory) SSLSocketFactory.getDefault() : tls;
-        SSLSocket layer = (SSLSocket) factory.createSocket(socket, host, port, true);
-        SSLParameters parameters = layer.getSSLParameters();
-        parameters.setEndpointIdentificationAlgorithm("HTTPS");
-        layer.setSSLParameters(parameters);
-        layer.startHandshake();
-        socket = layer;
+        socket = wrapTls(socket, host, port);
+        track.accept(socket);
       }
       OutputStream out = traffic.output(socket.getOutputStream());
       String path = url.getFile();
