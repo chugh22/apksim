@@ -835,6 +835,7 @@ public final class Main {
     vm.threads.fatal = t -> die(vm, t);
     vm.resources.configure(apk, archive.index(), locale);
     environment.initialize(vm, profile);
+    if (port >= 0) control.audio = AudioFeed.of(vm);
     if (adbPort >= 0) AdbListeners.enable(vm);
     // One process runs one app. Its library formats and compares with the app's locale.
     java.util.Locale.setDefault(vm.resources.locale());

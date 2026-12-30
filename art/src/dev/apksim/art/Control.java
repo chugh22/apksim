@@ -27,7 +27,10 @@ final class Control implements AutoCloseable {
     return request;
   }
 
+  volatile AudioFeed audio;
+
   void restarted() {
+    if (audio != null) audio.close();
     for (Request request : pending) {
       String prefix = request.line.startsWith("checked ") ? "failed " : "";
       request.answer.complete(prefix + "error: app restarted");
@@ -90,7 +93,7 @@ final class Control implements AutoCloseable {
     t.start();
   }
 
-  private static String read(Reader in) throws IOException {
+  static String read(Reader in) throws IOException {
     StringBuilder b = new StringBuilder();
     for (int c; (c = in.read()) != -1;) {
       if (c == '\n') return b.toString();
@@ -115,6 +118,10 @@ final class Control implements AutoCloseable {
           }
           if (auth) { out.println("ok"); continue; }
         }
+        if (line.equals("audiowatch") && audio != null) {
+          audio.serve(s, in, out);
+          return;
+        }
         Request r = new Request(line);
         requests.put(r);
         try {
@@ -133,5 +140,6 @@ final class Control implements AutoCloseable {
 
   @Override public void close() throws IOException {
     if (server != null) server.close();
+    if (audio != null) audio.close();
   }
 }

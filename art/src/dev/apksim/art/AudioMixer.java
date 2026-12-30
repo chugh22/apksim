@@ -16,18 +16,22 @@ import java.util.function.Consumer;
 final class AudioMixer {
   private final Set<Voice> playing = Collections.newSetFromMap(new WeakHashMap<>());
   private final boolean audible, enabled;
+  private final AudioFeed feed;
+  private int nextTrack;
   private boolean running;
   volatile Consumer<short[]> tap;
 
   static AudioMixer of(Vm vm) { return vm.state(AudioMixer.class, AudioMixer::new); }
 
   private AudioMixer(Vm vm) {
+    feed = AudioFeed.of(vm);
     String mode = vm.framework.context.identity.audio();
     enabled = !mode.equals("off");
     audible = mode.equals("on") && !java.awt.GraphicsEnvironment.isHeadless();
   }
 
-  private static final class Voice {
+  private final class Voice {
+    final int id = ++nextTrack;
     final ArrayDeque<short[]> queue = new ArrayDeque<>();
     int channels, loops, rate = 1;
     float left = 1, right = 1, speed = 1;
@@ -45,23 +49,43 @@ final class AudioMixer {
       started = false;
     }
 
-    void mix(int[] samples) {
-      for (int i = 0; i < samples.length; i += 2) {
-        short[] block = queue.peek();
+    // Copy each source frame exactly once as the resampler passes it. Keeping its native rate
+    // and channels lets clients distinguish concurrent tracks and reconstruct a long write.
+    void mix(int[] samples, long micros) {
+      int hz = Math.max(1, Math.round(rate * speed));
+      ByteBuffer capture = feed.wanted() && hz <= 768000 && channels <= 32
+          ? ByteBuffer.allocate((hz / 100 + 2) * channels * 2).order(ByteOrder.LITTLE_ENDIAN) : null;
+      int copied = (int) Math.ceil(position);
+      short[] block = queue.peek();
+      for (int i = 0; i < samples.length && block != null; i += 2) {
+        if (position < block.length / channels) {
+          int at = (int) position * channels;
+          samples[i] += Math.round(block[at] * left);
+          samples[i + 1] += Math.round(block[at + channels - 1] * right);
+          position += rate * (double) speed / 48000;
+        }
         while (block != null && position >= block.length / channels) {
+          if (capture != null) copy(capture, block, copied, block.length / channels);
           position -= block.length / channels;
           queue.remove();
+          copied = 0;
           if (loops != 0 && clip != null) {
             if (loops > 0) loops--;
             queue.add(clip);
           }
           block = queue.peek();
         }
-        if (block == null) return;
-        int at = (int) position * channels;
-        samples[i] += Math.round(block[at] * left);
-        samples[i + 1] += Math.round(block[at + channels - 1] * right);
-        position += rate * (double) speed / 48000;
+      }
+      if (capture != null && block != null) copy(capture, block, copied, (int) Math.ceil(position));
+      if (capture != null) feed.publish(micros, id, hz, channels, capture);
+    }
+
+    private void copy(ByteBuffer out, short[] block, int from, int end) {
+      for (int frame = from; frame < end; frame++) {
+        for (int c = 0; c < channels; c++) {
+          float gain = channels == 1 ? (left + right) / 2 : c == 0 ? left : right;
+          out.putShort((short) Math.round(block[frame * channels + c] * gain));
+        }
       }
     }
   }
@@ -90,7 +114,8 @@ final class AudioMixer {
             if (++idle > 12) return; // let CoreAudio drain its ring
           } else {
             idle = 0;
-            playing.removeIf(v -> { v.mix(sum); return v.queue.isEmpty(); });
+            long micros = System.currentTimeMillis() * 1000L;
+            playing.removeIf(v -> { v.mix(sum, micros); return v.queue.isEmpty(); });
           }
         }
         if (idle == 0) {
@@ -164,7 +189,7 @@ final class AudioMixer {
     Voice v = (Voice) self.data;
     switch (key.substring(0, key.indexOf('('))) {
       case "write" -> {
-        if (!enabled || (!audible && tap == null)) return null;
+        if (!enabled) return null;
         if ((int) a[6] != 0) v.clear();
         v.channels = Math.max(1, (int) a[5]);
         short[] data = pcm(a[1], (int) a[2], (int) a[3], (int) a[4]);
@@ -207,7 +232,7 @@ final class AudioMixer {
       }
       case "load", "pump" -> {
         boolean load = key.startsWith("load(");
-        if (!enabled || (!load && !audible && tap == null)) return 0;
+        if (!enabled) return 0;
         try {
           ContainerReader reader = ((MediaSamples) ((Vm.Obj) a[1]).data).reader();
           int pos = load ? 0 : (int) a[2];
@@ -263,7 +288,7 @@ final class AudioMixer {
       if (!mime.startsWith("audio/")) continue;
       v.rate = (int) format.get("sample-rate");
       v.channels = (int) format.get("channel-count");
-      if (v.channels < 1 || v.channels > 2 || v.rate <= 0) return false;
+      if (v.channels < 1 || v.channels > 2 || v.rate <= 0 || v.rate > 768000 || reader.pcmEncoding() == 0) return false;
       if (!mime.equals("audio/raw")) {
         byte[] config = format.get("csd-0") instanceof ByteBuffer b ? b.array() : null;
         int skip = position == 0 && mime.equals("audio/opus") && config != null && config.length >= 12

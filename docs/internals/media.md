@@ -58,7 +58,13 @@ even when headless. Missing speakers leave the guest clocks running. Playback ra
 sample resampling, without pitch correction. Ogg support is Opus only. MP3 and ADTS frame offsets
 use the same sample table as MP4. For MediaRecorder, the kit drains simulated input periodically,
 at pause and at stop. A mic switch encodes the previous source up to the switch even if the looper
-was busy. `AudioMediaParityTest` plays back synthetic and WAV recordings after switching the mic off.
+was busy. The JVM client's `audio()` receives each voice before stereo mixing, at its effective
+sample rate. The mixer copies the source range consumed each turn, so a blocking write longer
+than the track buffer reaches listeners in order while the writer is still waiting.
+`AudioMediaParityTest` checks a 57,600-frame ramp, the MediaSync startup lock and overdue player
+events. Pass the debug composeapp APK to also check decoded asset and raw resource playback.
+`SoundTest` supplies a host output snapshot, including an empty list, and checks routing.
+`AudioMediaParityTest` plays back synthetic and WAV recordings after switching the mic off.
 
 On macOS ARM64, ART also exposes `MediaCodec` video/audio encoders and decoders (`MacCodecs` / `MediaCodecPeer`),
 persistent encoder input surfaces (`MediaCodec.createPersistentInputSurface`, `setInputSurface`), and `MediaRecorder`

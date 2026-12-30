@@ -5,6 +5,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Control commands
 
+ART `audiowatch` switches an authenticated control connection to PCM after `ok audiowatch`.
+`AudioFeed` sends `u PRESENTED_US TRACK RATE CHANNELS BASE64` for each voice as its samples
+play. Each listener has a separate sender and a bounded queue of 128 pieces. A slow connection
+loses its oldest pieces. Closing it, restarting the guest or quitting releases the subscription.
+`stream off` and `stream on` pause and resume delivery. The JVM client uses `audio()`.
+
 `CommandLog`, `drive.py` and `ctl.py` hide the endpoint of `system bound ID ENDPOINT HANDLE` because it
 includes the key that admits a connection to another app's Binder server. `ControlCheck` and
 `scripts/control-echo-check.py` cover this, including `checked system bound`.
