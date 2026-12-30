@@ -594,9 +594,10 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
 
 ## Warm launches
 
-On a Mac, a headless launch leaves a standby behind: a JVM that has already started the engine and drawn a small app of
-apksim's own. The next headless launch hands its APK, options and terminal to that process instead of starting a JVM. It
-prints, exits and answers Ctrl-C as a cold launch does. On Linux set `APKSIM_STANDBY=1` to have them.
+On a Mac, a headless launch or an `--instrument` run leaves a standby behind: a JVM that has already started the engine and drawn a small app of
+apksim's own. The next launch of the same kind hands its APK (and test APK), options and terminal to that process instead
+of starting a JVM. It prints, exits and answers Ctrl-C as a cold launch does. On Linux set `APKSIM_STANDBY=1` to have them,
+there also for launches with a window.
 
 Medians of seven headless launches each of the Compose sample, Apple Silicon Mac, JDK 24:
 
@@ -609,8 +610,8 @@ Medians of seven headless launches each of the Compose sample, Apple Silicon Mac
 - A standby takes one launch and is then that launch. The next one starts two seconds later. A waiting one has a
   footprint of about 60 MB, and quits after an hour, when `work/art.jar` changes, or when the system runs short of memory.
 - It runs in the same sandbox as other launches, with no access to files you name. So a launch with an option that needs
-  such access (`--data-slots`, `--shot`, `--network replay`, `--instrument`, `--adb` and others) starts cold. So does one with a
-  window, a `--jvm` option, saved launch options in a device profile, or an app that needs the optimizing compiler
+  such access (`--data-slots`, `--shot`, `--network replay`, `--bundles`, `--coverage`, `--adb` and others) starts cold. So does one with a
+  window on a Mac (`APKSIM_ART_WINDOW_STANDBY=1` tries a standby there, which nobody has checked yet), a `--jvm` option, saved launch options in a device profile, or an app that needs the optimizing compiler
   (Flutter, plain JavaScript bundles).
 - `APKSIM_STANDBY=0` turns this off for a launch. `apksim --stop-standbys` ends those that wait.
 

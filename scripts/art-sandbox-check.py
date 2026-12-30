@@ -306,6 +306,8 @@ def check_shell(b):
     judge("instrumentation outputs", b.shell(outputs, *opts), None, {"bundle", "coverage", "test", "movie"})
     storage = {"test": appends(state / "cache/test-outputs/googletest/x"), "slot": denied["w-slot"]}
     judge("default test storage", b.shell(storage, "--instrument", KEYBOARD), None, {"test"})
+    # What a standby for test runs starts with: its launch's test APK is not known yet.
+    judge("a waiting test standby", b.shell({**storage, "apk": reads(KEYBOARD)}, "--instrument", "/dev/null", apk="/dev/null"), None, {"test"})
     judge("outside instrumentation", b.shell(storage), None)
     judge("raw JVM properties grant no file access",
           b.shell({"movie": outputs["movie"], "bundle": outputs["bundle"], "reports": outputs["coverage"], "file": denied["ssh"]},
@@ -681,6 +683,49 @@ def check_standby(b, apk, cases, environment):
     print("ok   warm launches: folder, exit codes, clean-up, a killed launcher and --stop-standbys")
 
 
+def check_test_standby(b):
+    """An instrumentation run in a waiting JVM reports and exits as a cold one, and its test APK is the one named."""
+    app = ROOT / "testapks/manifest-fixture/manifest-fixture.apk"
+    tests = b.link / "tests.apk"  # a relative name in the folder of the launch, which the standby never sees
+    shutil.copy(app.with_name("manifest-fixture-test.apk"), tests)
+    warm = Standbys(b)
+    suite = "dev.apksim.manifestfixture.ClassRuleArgumentsTest"
+
+    def run(env, *options, apk=app):
+        run = subprocess.run([ROOT / "apksim", "--engine", "art", "--headless", "--instrument", "tests.apk", *options, apk],
+                             cwd=b.link, env=env, capture_output=True, text=True, timeout=60)
+        cold = "cold launch" in run.stderr
+        said = [line for line in run.stdout.splitlines() if not line.startswith("Time: ")]
+        return cold, (run.returncode, said)
+
+    try:
+        for name, options, code in (("passes", ("-e", "class", suite, "-e", "fixture", "given"), 0),
+                                    ("fails", ("-e", "class", suite, "-e", "fixture", "wrong"), 1),
+                                    ("lists", ("-e", "log", "true"), 0),
+                                    ("does not exist", ("-e", "class", "no.Such"), 2)):
+            _, expected = run(b.env, *options)
+            check(expected[0] == code, (name, expected))
+            warm.spawn("at")
+            pid = warm.wait("at")
+            cold, got = run(warm.env, *options)
+            check(not cold, f"a test that {name}: the standby did not take the run")
+            check(got == expected, f"a test that {name}: {got} instead of {expected}")
+            check(not alive(pid) and not (b.state / f"tmp/{pid}").exists(), "the instance or its scratch folder was left")
+            # The client starts the next one after 2 s.
+        warm.wait("at")
+        # Runs with outputs outside the default storage start cold, and leave it waiting.
+        for options in (("--bundles", "reports"), ("--test-outputs", "results")):
+            before = warm.wait("at")
+            run(warm.env, "-e", "log", "true", *options)
+            check(alive(before) and warm.names("at")[0].exists(), f"{options[0]} took the standby")
+    finally:
+        time.sleep(3.5)
+        subprocess.run([ROOT / "apksim", "--stop-standbys"], env=warm.env, capture_output=True, timeout=60)
+    left = [p.name for p in b.link.iterdir() if p.name.endswith((".sock", ".pid"))]
+    check(not left, left)
+    print("ok   warm instrumentation runs: reports, exit codes, the test APK, clean-up")
+
+
 def check_repro(b):
     # A saved opt-out was ignored. It must never become a typed opt-out in the generated command.
     config = b.base / "saved"
@@ -813,6 +858,7 @@ def main():
             check_outputs(b)
             check_terminal(b)
             check_app(b)
+            check_test_standby(b)
             check_repro(b)
             check_features(b, args.compose_apk.resolve())
             check_release(b)

@@ -830,13 +830,23 @@ sizes and a round watch display is rectangular in the interpreter.
 
 ### ART standbys
 
-Warm launches for `--engine art`, headless only. User page: docs/art.md "Warm launches". They share the default engine's
+Warm launches for `--engine art`: headless ones, `--instrument` runs and, on Linux, windows. User page: docs/art.md "Warm launches". They share the default engine's
 names, claims, pool and refill rules ("Warm launches" above) and nothing of its JVM.
 
 - **Who may be warm** is `art_warm` in the launcher: an allow-list of options, because a standby's sandbox, JVM options and
   environment were fixed before the launch was typed. An option missing from it launches cold. When adding one, ask whether the
   sandbox profile, a JVM option or a file access depends on it. The name says what was fixed: `a`, then `n` no network, `s` no
-  sandbox, `c` a control port, `j` `--allow-native`.
+  sandbox, `c` a control port, `j` `--allow-native`, `t` an instrumentation run, `d` a window. `t` and `d` never share a
+  standby with an ordinary launch.
+- **Instrumentation** (`t`). Its sandbox adds the default Test Storage folder and nothing else, so `--bundles`, `--coverage`,
+  `--record`, `--test-outputs` and movies start cold. The launcher names the test APK in `-Dapksim.art.test=`, the client
+  opens it as a second descriptor, and the standby makes a copy as it does of the app's. `Standby.testApk` is what `Main` then
+  runs. `scripts/instrument.py` passes `--jvm` and measures the process it started, so its runs stay cold.
+- **Windows** (`d`). This JVM starts without headless mode and loads Swing, showing nothing (`Display.warmUp`). The launcher sends
+  its `DISPLAY`, and a standby connected to another one declines. On a Mac the kind has to be asked for with
+  `APKSIM_ART_WINDOW_STANDBY=1`, because its hand-off was **never run there**: it waits as an app without a Dock icon
+  (`apple.awt.UIElement`) and becomes an ordinary one at the hand-off (`setActivationPolicy:` in `standby.c`). To finish it,
+  try focus, the Dock icon and the menu bar on a Mac whose screen may show a window, then make it the default.
 - **The socket is bound outside the sandbox.** `apksim-client listen SOCK CMD...` binds it, then execs `sandbox-exec ... java`
   with it as descriptor 3. The standby cannot make sockets, remove its own name or start another JVM. The client does all of
   that: after the standby's answer it removes the names, and two seconds later starts the next standby from a process outside
@@ -858,9 +868,11 @@ names, claims, pool and refill rules ("Warm launches" above) and nothing of its 
 
 Checked by `check_standby` in scripts/art-sandbox-check.py: a warm launch is refused what a cold one is, from an app's native
 method, and folder, exit codes, clean-up, a killed launcher and `--stop-standbys` behave. Measured on an M-series Mac, JDK 24,
-interleaved: docs/art.md. Not done: windows (AWT starts headless and cannot change), data slots, `--shot` and other named files,
-which would need the client to pass descriptors, and Windows. Linux uses the same code when asked (`APKSIM_STANDBY=1`, tried by
-hand in an arm64 container with JDK 21), without a check in CI.
+interleaved: docs/art.md. `check_test_standby` there compares warm test runs with cold ones: reports, exit codes, and what
+starts cold. `scripts/art-window-standby-check.py` (Linux with Xvfb and xdotool, or `--docker` from a Mac; by hand) has the windows:
+place and size, a real click, another display, a killed launcher, and nothing on the screen while one waits. Not done: data slots, `--shot` and other named files,
+which would need the client to pass descriptors, and Windows. Linux uses the same code when asked (`APKSIM_STANDBY=1`),
+without a check in CI.
 
 ### The ART sandbox
 

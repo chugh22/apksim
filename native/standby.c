@@ -17,6 +17,9 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
@@ -361,12 +364,12 @@ JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeLeave(JNIEnv *env, jcla
   Java_dev_apksim_Standby_nativeLeave(env, c, code);
 }
 
-// Puts the APK that came with the launch at PATH: a clone where the disk can make one, or else a copy. The descriptor
-// closes here, so no app code ever holds it. Returns errno, 0 when done.
-JNIEXPORT jint JNICALL Java_dev_apksim_art_Standby_nativeStageApk(JNIEnv *env, jclass c, jstring jpath) {
-  if (nhanded != 1) return EBADF;
+// Puts an APK that came with the launch (0: the app's, 1: the test's) at PATH: a clone where the disk can make one, or
+// else a copy. Returns errno, 0 when done.
+JNIEXPORT jint JNICALL Java_dev_apksim_art_Standby_nativeStageApk(JNIEnv *env, jclass c, jint index, jstring jpath) {
+  if (index < 0 || index >= nhanded) return EBADF;
   const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
-  int in = handed[0], rc = 0;
+  int in = handed[index], rc = 0;
 #ifdef __APPLE__
   if (fclonefileat(in, AT_FDCWD, path, 0) == 0) goto done;
 #endif
@@ -391,9 +394,29 @@ JNIEXPORT jint JNICALL Java_dev_apksim_art_Standby_nativeStageApk(JNIEnv *env, j
 #ifdef __APPLE__
 done:
 #endif
-  drop_handed();
   (*env)->ReleaseStringUTFChars(env, jpath, path);
   return rc;
+}
+
+// Closes the launch's APKs, so that no app code ever holds one of their descriptors.
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeDropHanded(JNIEnv *env, jclass c) {
+  drop_handed();
+}
+
+#ifdef __APPLE__
+static void foreground(void *unused) {
+  void *(*send)(void *, SEL) = (void *(*)(void *, SEL)) objc_msgSend;
+  void *app = objc_getClass("NSApplication") ? send(objc_getClass("NSApplication"), sel_registerName("sharedApplication")) : NULL;
+  // NSApplicationActivationPolicyRegular: a Dock icon and a menu bar, as a JVM that starts with a window has.
+  if (app) ((signed char (*)(void *, SEL, long)) objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0);
+}
+#endif
+
+// A windowed standby waits as a Mac app without a Dock icon. The launch that took it is an ordinary one.
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeForeground(JNIEnv *env, jclass c) {
+#ifdef __APPLE__
+  dispatch_async_f(dispatch_get_main_queue(), NULL, foreground);
+#endif
 }
 
 // Whether the Mac is short of memory (its own warning level), or under PERCENT of it is left. Never on other systems.

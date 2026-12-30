@@ -185,7 +185,7 @@ TARGETS = (
         entitlements=("com.apple.security.cs.allow-jit",),
     ),
     # Warm launches (Standby.java): the standby's socket hand-off and the launcher's client.
-    Target("libstandby.dylib", ("standby.c",), ("-O2",)),
+    Target("libstandby.dylib", ("standby.c",), ("-O2",), ("-lobjc",)),
     Target("apksim-client", ("apksim-client.c",), ("-O2",), jni=False, dylib=False),
     # Unused heap pages given back while idle (HeapTrim.java).
     Target("libheaptrim.dylib", ("heaptrim.c",), ("-O2",)),

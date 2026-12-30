@@ -648,7 +648,9 @@ if [[ "${1:-}" == --spawn-standby ]]; then
   ARGS=(--standby "$SOCK")
   # a: the ART engine's (art_warm). Its options here are those its sandbox and JVM depend on.
   if [[ "$FLAGS" == a* ]]; then
-    ARGS+=(--engine art --headless)
+    ARGS+=(--engine art)
+    [[ "$FLAGS" == *d* ]] || ARGS+=(--headless)
+    [[ "$FLAGS" == *t* ]] && ARGS+=(--instrument /dev/null)
     [[ "$FLAGS" == *c* ]] && ARGS+=(--control auto)
     [[ "$FLAGS" == *j* ]] && ARGS+=(--allow-native)
   fi
@@ -675,7 +677,7 @@ fi
 if [[ "${1:-}" == --stop-standbys ]]; then
   # This folder's standbys (they also quit after an hour unused, or when work/apksim.jar or work/app.aot change).
   # Every pool slot (APKSIM_STANDBYS) of each name.
-  for FLAGS in "" n s ns k nk sk nsk b nb kb nkb a{,n}{,s}{,c}{,j}; do
+  for FLAGS in "" n s ns k nk sk nsk b nb kb nkb a{,n}{,s}{{,c}{,j}{,d},{,j}t}; do
     while read -r SOCK; do
       [[ -f "$SOCK.pid" ]] && kill "$(cat "$SOCK.pid")" 2>/dev/null && echo "stopped standby $(cat "$SOCK.pid")"
       rm -f "$SOCK" "$SOCK.pid"
@@ -1243,12 +1245,13 @@ if [[ -n "${HEADERS_FILE:-}" ]]; then
   REST=(--header-file "$HEADERS_FILE" ${CLEAN_REST[@]+"${CLEAN_REST[@]}"})
 fi
 # The name of the standby that can take this ART launch, in ART_WARM: a, then n no network, s no sandbox, c a control
-# port (its files are in the sandbox's rules), j --allow-native (its JVM options). Empty when it must be cold: a
+# port (its files are in the sandbox's rules), j --allow-native (its JVM options), t --instrument (its test storage), d a
+# window (its JVM starts without headless mode). ART_WARM_ARGS is what only a standby needs to know. Empty when it must be cold: a
 # standby's sandbox, JVM options and environment were fixed before this launch was typed, so only options that change
 # none of them are listed. Everything not here launches as if there were no standby. Builtins only.
 art_warm() {
   local on=""
-  ART_WARM=""
+  ART_WARM="" ART_WARM_ARGS=()
   if [[ "$OS" == Darwin ]]; then [[ "${APKSIM_STANDBY:-1}" != 0 ]] && on=1
   elif [[ "$OS" == Linux && ( "${APKSIM_STANDBY:-}" == 1 || "${APKSIM_STANDBY:-}" == cold ) ]]; then on=1; fi
   [[ -n "$on" && "${APKSIM_STANDBY:-}" != cold && -x "$CLIENT" && -z "$STANDBY_SOCK" && ( -z "${NO_SANDBOX:-}" || -n "$ART_BARE" ) &&
@@ -1256,7 +1259,7 @@ art_warm() {
   [[ -z "${APKSIM_NOCACHE:-}${APKSIM_SANDBOX_TEST:-}${APKSIM_JAVA:-}${APKSIM_ART_FFMPEG:-}${APKSIM_STANDBY_SLOT:-}${TZ:-}${APKSIM_GLES_DIR:-}" &&
      -z "${JAVA_TOOL_OPTIONS:-}${JDK_JAVA_OPTIONS:-}${_JAVA_OPTIONS:-}" ]] || return 0
   local -a a=(${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"})
-  local n=$((${#a[@]} - 1)) i=0 headless="" net="" control="" native=""
+  local n=$((${#a[@]} - 1)) i=0 headless="" net="" control="" native="" test="" window=""
   ((n > 0)) && [[ -f "${a[n]}" ]] || return 0
   while ((i < n)); do
     case "${a[i]}" in
@@ -1264,6 +1267,9 @@ art_warm() {
       --no-network) net=n ;;
       --allow-native) native=j ;;
       --control) control=c; i=$((i + 1)) ;;
+      --instrument) test=t; i=$((i + 1)) ;;
+      -e) i=$((i + 2)) ;;
+      --realtime-clock) ;;
       --no-defaults|--no-sandbox|--translate-arm64|--fresh|--exit-after-first-frame|--soft-keyboard|--float-on-top) ;;
       --no-activity|--no-relaunch-on-exit|--no-autofill|--move-shared-data) ;;
       --engine|--activity|--appearance|--font-scale|--setting|--location|--biometrics|--bluetooth|--device|--device-kind) i=$((i + 1)) ;;
@@ -1277,11 +1283,18 @@ art_warm() {
     esac
     i=$((i + 1))
   done
-  # A window needs AppKit, which a JVM that started headless never loads.
-  [[ -n "$headless" && "$i" -eq "$n" ]] || return 0
+  [[ "$i" -eq "$n" ]] || return 0
+  if [[ -n "$test" ]]; then
+    [[ -z "$control" && -f "${TEST_APK:-}" ]] || return 0  # the engine says what is wrong
+    ART_WARM_ARGS=("-Dapksim.art.test=$TEST_APK")
+  elif [[ -z "$headless" ]]; then
+    # A JVM that started headless shows no window. On a Mac this kind has to be asked for (docs/internals/launch.md).
+    [[ "$OS" != Darwin || "${APKSIM_ART_WINDOW_STANDBY:-}" == 1 ]] || return 0
+    window=d ART_WARM_ARGS=("-Dapksim.art.display=${DISPLAY:-}")
+  fi
   # Apps that need the optimizing compiler have other JVM options. Their files are listed at the APK's end.
   if [[ -n "$native" ]] && tail -c 4000000 "${a[n]}" | LC_ALL=C grep -qaE 'lib/arm64-v8a/libflutter\.so|assets/index\.android\.bundle'; then return 0; fi
-  ART_WARM="a$net${ART_BARE:+s}$control$native"
+  ART_WARM="a$net${ART_BARE:+s}$control$native$test$window"
 }
 # Optional engines read the merged options again, refusing any they do not implement.
 if [[ -n "${ENGINE:-}" ]]; then
@@ -1295,7 +1308,7 @@ if [[ -n "${ENGINE:-}" ]]; then
     # A JVM that has started already (art/src/dev/apksim/art/Standby.java), or a cold launch through this script again.
     art_warm
     if [[ -n "$ART_WARM" ]]; then
-      exec "$CLIENT" launch-art "$ROOT/apksim" "$KEY" "$ART_WARM" -- "-Dapksim.owner=${APKSIM_OWNER:-Local}" \
+      exec "$CLIENT" launch-art "$ROOT/apksim" "$KEY" "$ART_WARM" -- "-Dapksim.owner=${APKSIM_OWNER:-Local}" ${ART_WARM_ARGS[@]+"${ART_WARM_ARGS[@]}"} \
         ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"} -- ${ORIG[@]+"${ORIG[@]}"}
     fi
     JAVA="${APKSIM_JAVA:-}"
@@ -1353,7 +1366,8 @@ if [[ -n "${ENGINE:-}" ]]; then
     if [[ -n "$STANDBY_SOCK" ]]; then
       ART_LISTEN=("$CLIENT" listen "$STANDBY_SOCK")
       ART_PROPS+=("-Dapksim.art.standby=$STANDBY_SOCK")
-      ART_PROFILE_ARGS=() CONF_ARGS=() REST=(--standby)
+      ART_PROFILE_ARGS=() CONF_ARGS=()
+      if [[ " ${EXTRA[*]-} " == *" -Dapksim.headless=true "* ]]; then REST=(--standby); else REST=(--standby windowed); fi
     fi
     if [[ -n "${APKSIM_SANDBOX_TEST:-}" ]]; then "$ART_EXEC" ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} /bin/sh -c "$APKSIM_SANDBOX_TEST"; fi
     "$ART_EXEC" ${ART_LISTEN[@]+"${ART_LISTEN[@]}"} ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} \

@@ -13,8 +13,9 @@ import java.util.List;
 /**
  * A JVM that has started this engine before anybody asks for it. The launcher starts one in the background
  * ({@code apksim --spawn-standby a...}). It runs a small app of apksim's own to its first frame, which loads and links
- * the classes every launch needs, and then waits. The next headless launch hands it its arguments, terminal and APK
- * (native/apksim-client.c, {@code launch-art}), and this process is that launch from then on.
+ * the classes every launch needs, and then waits. The next launch hands it its arguments, terminal and APK
+ * (native/apksim-client.c, {@code launch-art}), and this process is that launch from then on. An instrumentation run
+ * hands over its test APK too. Whether a launch has a window is fixed when the JVM starts, so each kind has its own.
  *
  * <p>It runs in the sandbox of an ordinary launch with no options, which is fixed when it starts. So it owns nothing
  * outside its scratch folder: the client listens on the socket before the sandbox begins, opens the APK for it, removes
@@ -24,21 +25,28 @@ final class Standby {
   /** Descriptor of the listening socket ({@code apksim-client listen}). */
   private static final int LISTEN = 3;
   private static final String WARM_UP = "warm-up.apk";
+  /** The option that the launcher names an instrumentation run's test APK with (apksim-client reads it too). */
+  private static final String TEST_APK = "-Dapksim.art.test=";
+  private static Path stagedTest;
   private static volatile boolean adopted;
   /** What the client exits with. Something else than {@link #exit} or the end of main() means a signal: SIGTERM's. */
   private static volatile int status = 143;
 
   private Standby() {}
 
-  static String[] await() throws Exception {
+  /** windowed: this one waits for a launch with a window. */
+  static String[] await(boolean windowed) throws Exception {
     String sock = System.getProperty("apksim.art.standby");
     if (sock == null) throw new IllegalArgumentException("--standby is the launcher's own");
     Path claim = Path.of(sock + ".pid"), scratch = Path.of(System.getProperty("java.io.tmpdir"));
     String engine = stamp(jar());
     String claimed = stamp(claim);
     System.load(library().toString());
-    System.setProperty("java.awt.headless", "true");
+    // A Mac app with neither a Dock icon nor a menu bar, until a launch takes it.
+    if (windowed) System.setProperty("apple.awt.UIElement", "true");
+    else System.setProperty("java.awt.headless", "true");
     warmUp(scratch);
+    if (windowed) Display.warmUp();
     System.gc();
     Thread.sleep(20); // what the first one queued: the app's compiled classes go with the second
     System.gc();
@@ -59,7 +67,8 @@ final class Standby {
       }
       List<String> parts = new ArrayList<>(List.of(new String(message, StandardCharsets.UTF_8).split("\0", -1)));
       parts.remove(parts.size() - 1); // each ends with a NUL
-      if (stale || parts.size() < 3) {
+      // A window goes where this JVM connects to: another display needs another JVM.
+      if (stale || parts.size() < 3 || windowed && !parts.contains("-Dapksim.art.display=" + display())) {
         nativeDecline();
         if (stale) System.exit(0);
         continue;
@@ -67,19 +76,13 @@ final class Standby {
       String cwd = parts.get(1);
       Path original = Path.of(cwd).resolve(parts.get(parts.size() - 1)), apk = original;
       if (Boolean.getBoolean("apksim.sandbox")) {
-        // This sandbox cannot read the APK by name. The descriptor becomes a file of the scratch folder, under its own
-        // name, which messages show.
-        Path folder = Files.createDirectory(scratch.resolve("apk"));
-        folder.toFile().deleteOnExit();
-        apk = folder.resolve(original.getFileName().toString());
-        int error = nativeStageApk(apk.toString());
-        apk.toFile().deleteOnExit();
-        if (error != 0) {
-          System.err.println("[apksim] standby: cannot take the APK (errno " + error + ")");
-          nativeDecline();
-          System.exit(1);
-        }
+        // This sandbox cannot read an APK by name. Each descriptor becomes a file of the scratch folder.
+        apk = stage(scratch, "apk", original, 0);
+        String test = parts.stream().filter(p -> p.startsWith(TEST_APK)).findFirst().orElse(null);
+        if (test != null) stagedTest = stage(scratch, "test", Path.of(test.substring(TEST_APK.length())), 1);
       }
+      nativeDropHanded();
+      if (windowed) nativeForeground();
       nativeClose(LISTEN); // one launch, and nothing of the app's may answer another
       if (!nativeAdopt()) Runtime.getRuntime().halt(1); // the client went away
       adopted = true;
@@ -106,6 +109,27 @@ final class Standby {
       args.add(apk.toString());
       return args.toArray(new String[0]);
     }
+  }
+
+  /** The launch's APK number {@code index} under its own name, which messages show, in a folder of the scratch folder. */
+  private static Path stage(Path scratch, String kind, Path original, int index) throws IOException {
+    Path folder = Files.createDirectory(scratch.resolve(kind));
+    folder.toFile().deleteOnExit();
+    Path apk = folder.resolve(original.getFileName().toString());
+    int error = nativeStageApk(index, apk.toString());
+    apk.toFile().deleteOnExit();
+    if (error != 0) {
+      System.err.println("[apksim] standby: cannot take " + original.getFileName() + " (errno " + error + ")");
+      nativeDecline();
+      System.exit(1);
+    }
+    return apk;
+  }
+
+  /** The X display of a Linux desktop. The launcher names its own in the same way. */
+  private static String display() {
+    String name = System.getenv("DISPLAY");
+    return name == null ? "" : name;
   }
 
   /** One launch of an app that is in art.jar. Whatever it leaves behind, a restarted app's next guest finds too. */
@@ -164,6 +188,9 @@ final class Standby {
     return p.isAbsolute() ? p : Path.of(System.getProperty("user.dir")).resolve(p);
   }
 
+  /** The file for {@code --instrument}: the launch's own, or the copy that a sandboxed standby made of it. */
+  static Path testApk(String name) { return stagedTest != null ? stagedTest : path(name).toAbsolutePath(); }
+
   /** The APK's path as the launch named it. */
   static Path original(Path apk) {
     String name = System.getProperty("apksim.art.apk");
@@ -190,6 +217,8 @@ final class Standby {
   private static native void nativeAwaitHangup();
   private static native void nativeSendExit(int code);
   private static native void nativeLeave(int code);
-  private static native int nativeStageApk(String path);
+  private static native int nativeStageApk(int index, String path);
+  private static native void nativeDropHanded();
+  private static native void nativeForeground();
   private static native boolean nativeMemoryShort(int percent);
 }

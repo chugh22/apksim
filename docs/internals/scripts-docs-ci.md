@@ -205,7 +205,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   after one unmeasured launch of each. It uses the hold time and judge from startup-gate.py and fails when
   the interpreter's median exceeds footprint-gate.json's idle allowance, including inconclusive increases.
   This local comparison needs both engines. `scripts/bench.py --engine art --headless` measures cold and warm launches
-  (launch.md "ART standbys"). `scripts/bench.py --engine art --cold --mem` needs only the
+  (launch.md "ART standbys"), and `scripts/art-window-standby-check.py` those with a window, under Xvfb (by hand, `--docker` on a Mac). `scripts/bench.py --engine art --cold --mem` needs only the
   standalone build and starts the JAR directly on Windows. `--min-saving PERCENT` sets an additional minimum RSS reduction per screen.
   `--cycles` and `--compose-cycles` check recreation, navigation and Compose interactions. They fail
   on more than 32 MiB of idle growth after cooldown. See docs/art.md for the paired measurements.

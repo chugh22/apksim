@@ -14,7 +14,7 @@ final class InstrumentationRun {
     // halt skips shutdown hooks. Stop child writers and retire temporary files
     // without waiting for a SQLite lock held by the stuck test.
     try { guest.framework.database.shutdown(guest.processes); }
-    finally { Runtime.getRuntime().halt(1); }
+    finally { Standby.halt(1); }
   }
 
   private static final String JUNIT = "Lorg/junit/", TEST = JUNIT + "Test;", IGNORE = JUNIT + "Ignore;";

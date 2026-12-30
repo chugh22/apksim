@@ -237,7 +237,7 @@ public final class Main {
           case "--adb" -> adbPort = value.equals("auto") ? 0 : number(value, 65535);
           case "--instrument" -> {
             if (testApk != null) throw new IllegalArgumentException("expected just one --instrument TEST.apk");
-            testApk = Path.of(value).toAbsolutePath();
+            testApk = Standby.testApk(value);
           }
           case "--bundles" -> bundlesDir = Path.of(value).toAbsolutePath();
           case "--bundles-on" -> bundlesAll = switch (value) {
@@ -643,7 +643,7 @@ public final class Main {
       String binderDir = System.getProperty("apksim.art.binderDir");
       if (binderDir != null && Long.getLong("apksim.art.binderOwner", -1L) == ProcessHandle.current().pid())
         new File(binderDir).deleteOnExit();
-      if (args.length == 1 && args[0].equals("--standby")) args = Standby.await();
+      if (args.length > 0 && args[0].equals("--standby")) args = Standby.await(args.length > 1);
       main.parse(args);
       if (main.headless || main.testApk != null) System.setProperty("java.awt.headless", "true");
       main.run();

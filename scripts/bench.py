@@ -8,8 +8,8 @@ seconds apart. Both are measured unless --cold or --warm is given.
 
 --mem also reports memory: each launch then runs headless with a control port and, 5 s after its first frame, reads
 `stats` footprintMb (the physical footprint, as `footprint PID` shows it) before quitting; with warm launches, the
-standby's footprint too. With --engine art only headless launches can be warm, so a window measures cold ones. On
-Windows, where every launch is cold, the benchmark
+standby's footprint too. With --engine art on a Mac, warm launches need --headless, or APKSIM_ART_WINDOW_STANDBY=1
+for a window; otherwise a window measures cold ones. On Windows, where every launch is cold, the benchmark
 starts the jar directly so a waiting PowerShell process is not needed per launch.
 --allow-native opts into native code for a trusted ART APK. Host JNI has unrestricted access and drops --no-network.
 Add --translate-arm64 to force ARM64 interpretation and keep --no-network. Any failed launch makes the benchmark exit nonzero.
@@ -61,9 +61,9 @@ if translate and not native:
 if native and not translate and "--no-network" in argv:
     sys.exit("--allow-native cannot enforce --no-network")
 if engine == "art":
-    if "--headless" not in argv and "--mem" not in argv:
+    if "--headless" not in argv and "--mem" not in argv and (sys.platform != "linux" and os.environ.get("APKSIM_ART_WINDOW_STANDBY") != "1"):
         if "--warm" in argv:
-            sys.exit("the art engine's standbys take headless launches only: add --headless")
+            sys.exit("the art engine's standbys take headless launches here: add --headless")
         argv.append("--cold")
 args = [a for a in argv if not a.startswith("--")]
 headless = "--headless" in argv
@@ -166,7 +166,7 @@ class Load:
 
 
 # The standby's name (the launcher's FLAGS, or art_warm's for --engine art). Its key has the state folder in it.
-flags = "n" if engine == "apksim" else "a" + ("n" if "--no-network" in launch_cmd else "") + ("c" if mem else "") + ("j" if native else "")
+flags = "n" if engine == "apksim" else "a" + ("n" if "--no-network" in launch_cmd else "") + ("c" if mem else "") + ("j" if native else "") + ("" if mem or "--headless" in argv else "d")
 key = root + (":" + os.environ["APKSIM_HOME"] if os.environ.get("APKSIM_HOME") else "")
 
 
