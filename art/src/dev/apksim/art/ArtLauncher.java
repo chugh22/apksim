@@ -1,7 +1,6 @@
 package dev.apksim.art;
 
 import dev.apksim.ArtFilter;
-import dev.apksim.ArtManifest;
 import dev.apksim.ArtManifest.Info;
 import dev.apksim.ArtManifest.Kind;
 import dev.apksim.art.Vm.Obj;
@@ -16,25 +15,21 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 
 /**
  * Host-rendered launcher surface for {@code --launcher} in the ART engine:
  * <ul>
- *   <li>On Wear OS ({@code --device watch} / {@code --device-kind watch}): watch face (clock or app's picked watch face),
- *       app list with ongoing activities, notifications stream with detail view and inline RemoteInput replies, tiles carousel,
- *       and watch face picker.</li>
+ *   <li>On Wear OS ({@code --device watch} / {@code --device-kind watch}): watch face (clock, bound {@code WallpaperService},
+ *       or Watch Face Format APK via {@link ArtWearWatchFaces}), app list with live binary-decoded {@link ArtWearOngoing}
+ *       activities, notifications stream with detail view and inline {@code RemoteInput} replies, live AIDL/plugin tiles
+ *       carousel ({@link ArtWearTiles}), and watch face picker.</li>
  *   <li>On phones and larger profiles: clean home screen with clock, app launcher icon(s), manifest/dynamic/pinned shortcuts
  *       from {@code ShortcutManager}, and notifications.</li>
  * </ul>
@@ -52,16 +47,6 @@ final class ArtLauncher {
   static final String HOME = "home";
   static final String SHORTCUTS = "shortcuts";
 
-  private static final String ACTION_TILE = "androidx.wear.tiles.action.BIND_TILE_PROVIDER";
-  private static final String ACTION_APPWIDGET = "android.appwidget.action.APPWIDGET_UPDATE";
-  private static final String ACTION_WALLPAPER = "android.service.wallpaper.WallpaperService";
-  private static final String CAT_WATCH_FACE = "com.google.android.wearable.watchface.category.WATCH_FACE";
-  private static final String CAT_RUNTIME_FACE = "com.google.android.wearable.watchface.category.RUNTIME_WATCH_FACE_SERVICE";
-  private static final String ACTION_WEAR_DEBUG_SURFACE = "com.google.android.wearable.app.DEBUG_SURFACE";
-  private static final String ACTION_TILE_REQUEST_UPDATE = "androidx.wear.tiles.action.REQUEST_UPDATE";
-  private static final String ACTION_WF_REQUEST_STATE = "com.google.android.wearable.watchface.action.REQUEST_STATE";
-  private static final String EXTRA_ONGOING = "android.wearable.ongoingactivities.EXTENSIONS";
-
   private final Framework fw;
   private final Vm vm;
   private boolean enabled;
@@ -77,21 +62,6 @@ final class ArtLauncher {
   private String replyLabel;
   private final StringBuilder replyDraft = new StringBuilder();
 
-  // Tiles state
-  private String currentTile;
-  private final Set<String> removedTiles = new HashSet<>();
-  private final Map<String, Integer> tileEnterCount = new HashMap<>();
-  private String tileStartedFrom;
-
-  // Watch face state
-  private String pickedFace;
-  private boolean faceAmbient;
-  private boolean faceBurnIn;
-  private boolean faceLowBit;
-  private boolean faceBound;
-  private boolean faceVisible;
-  private int faceTapCount;
-
   // Pointer gesture tracking for `touch down/move/up`
   private boolean pointerDown;
   private float downX, downY;
@@ -101,7 +71,7 @@ final class ArtLauncher {
   private final List<Item> items = new ArrayList<>();
   private int contentHeight;
 
-  private static final class Item {
+  static final class Item {
     final int x1, y1, x2, y2;
     final String text;
     final String desc;
@@ -153,6 +123,8 @@ final class ArtLauncher {
 
   String screen() { return screen; }
 
+  int activeNotificationCount() { return activeNotifications().size(); }
+
   /** Starts the session directly on the home/watch face screen before any activity is launched. */
   void startAtHome() {
     if (!enabled) return;
@@ -164,14 +136,15 @@ final class ArtLauncher {
   /** Called by {@link Behind#leave(boolean)} when the user or app leaves to the launcher. */
   void enter(boolean userLeaving) {
     if (!enabled) return;
-    if (!userLeaving && tileStartedFrom != null && watch() && tiles().contains(tileStartedFrom)) {
-      String tile = tileStartedFrom;
-      tileStartedFrom = null;
-      currentTile = tile;
+    ArtWearTiles tiles = ArtWearTiles.of(vm);
+    if (!userLeaving && tiles.startedFrom != null && watch() && tiles.carousel().contains(tiles.startedFrom)) {
+      String tile = tiles.startedFrom;
+      tiles.startedFrom = null;
+      tiles.open(tile, -1);
       show(TILES);
       return;
     }
-    tileStartedFrom = null;
+    tiles.startedFrom = null;
     show(defaultScreen());
   }
 
@@ -184,14 +157,16 @@ final class ArtLauncher {
 
   void hideForLock() {
     if (!shown) return;
-    if (watch() && FACE.equals(screen) && pickedFace != null) faceVisible = false;
+    if (watch() && FACE.equals(screen)) ArtWearWatchFaces.of(vm).setVisible(false);
+    if (watch() && TILES.equals(screen)) ArtWearTiles.of(vm).closeActive();
     shown = false;
     fw.dirty = true;
   }
 
   void leave() {
     if (!shown) return;
-    if (watch() && FACE.equals(screen) && pickedFace != null) faceVisible = false;
+    if (watch() && FACE.equals(screen)) ArtWearWatchFaces.of(vm).setVisible(false);
+    if (watch() && TILES.equals(screen)) ArtWearTiles.of(vm).closeActive();
     shown = false;
     openNotifKey = null;
     replyActionIndex = -1;
@@ -200,9 +175,9 @@ final class ArtLauncher {
   }
 
   void restarted() {
-    faceBound = false;
-    faceVisible = false;
-    tileStartedFrom = null;
+    ArtWearWatchFaces.of(vm).restarted();
+    ArtWearTiles.of(vm).closeActive();
+    ArtWearTiles.of(vm).startedFrom = null;
     openNotifKey = null;
     replyActionIndex = -1;
     replyDraft.setLength(0);
@@ -218,11 +193,11 @@ final class ArtLauncher {
   void show(String target) {
     if (!enabled) return;
     String prev = screen;
-    if (watch() && TILES.equals(prev) && !TILES.equals(target) && currentTile != null) {
-      sendWearDebugBroadcast("tile_leave", currentTile);
+    if (watch() && TILES.equals(prev) && !TILES.equals(target)) {
+      ArtWearTiles.of(vm).closeActive();
     }
-    if (watch() && FACE.equals(prev) && !FACE.equals(target) && pickedFace != null) {
-      faceVisible = false;
+    if (watch() && FACE.equals(prev) && !FACE.equals(target)) {
+      ArtWearWatchFaces.of(vm).setVisible(false);
     }
     screen = target;
     shown = true;
@@ -233,21 +208,11 @@ final class ArtLauncher {
     }
     scrollY = 0;
     if (watch() && TILES.equals(target)) {
-      List<String> list = activeTiles();
-      if (currentTile == null || !list.contains(currentTile)) {
-        currentTile = list.isEmpty() ? null : list.get(0);
-      }
-      if (currentTile != null) {
-        tileEnterCount.merge(currentTile, 1, Integer::sum);
-        sendWearDebugBroadcast("tile_enter", currentTile);
-      }
+      ArtWearTiles tiles = ArtWearTiles.of(vm);
+      if (tiles.currentName() == null) tiles.openForLauncher();
     }
-    if (watch() && FACE.equals(target) && pickedFace != null) {
-      if (!faceBound) {
-        faceBound = true;
-        sendWearDebugBroadcast("watchface_bind", pickedFace);
-      }
-      faceVisible = true;
+    if (watch() && FACE.equals(target)) {
+      ArtWearWatchFaces.of(vm).setVisible(true);
     }
     fw.dirty = true;
   }
@@ -303,126 +268,6 @@ final class ArtLauncher {
     return false;
   }
 
-  /** Handles {@code tile [list|show [NAME]|remove]}. */
-  String tileCommand(String arg) {
-    String trimmed = arg.trim();
-    if (trimmed.isEmpty()) {
-      if (isShown() && TILES.equals(screen) && currentTile != null) return shortName(currentTile) + " shown";
-      return "no tile";
-    }
-    String[] parts = trimmed.split("\\s+");
-    switch (parts[0]) {
-      case "list" -> {
-        List<String> all = tiles();
-        if (all.isEmpty()) return "none";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < all.size(); i++) {
-          if (i > 0) sb.append("; ");
-          sb.append(shortName(all.get(i)));
-        }
-        return sb.toString();
-      }
-      case "show" -> {
-        List<String> all = tiles();
-        if (all.isEmpty()) return "error: no tiles declared";
-        String chosen;
-        if (parts.length < 2) {
-          chosen = all.get(0);
-        } else {
-          chosen = resolveComponent(all, parts[1]);
-          if (chosen == null) return "error: no tile " + parts[1];
-        }
-        removedTiles.remove(chosen);
-        currentTile = chosen;
-        if (enabled && watch() && !fw.behind.locked) {
-          if (!fw.behind.away) fw.behind.leave(true);
-          show(TILES);
-        } else {
-          tileEnterCount.merge(chosen, 1, Integer::sum);
-          sendWearDebugBroadcast("tile_enter", chosen);
-        }
-        return "ok";
-      }
-      case "remove" -> {
-        if (currentTile == null) return "error: no tile shown";
-        removedTiles.add(currentTile);
-        sendWearDebugBroadcast("tile_leave", currentTile);
-        currentTile = null;
-        if (isShown() && TILES.equals(screen)) show(FACE);
-        return "ok";
-      }
-      default -> { return "error: usage: tile [list|show [NAME]|remove]"; }
-    }
-  }
-
-  /** Handles {@code watchface [list|show [NAME]|remove|ambient on|off]}. */
-  String watchfaceCommand(String arg) {
-    String trimmed = arg.trim();
-    if (trimmed.isEmpty()) {
-      if (pickedFace == null) return "clock";
-      return shortName(pickedFace) + (faceBound ? (faceVisible ? " visible" : " bound") : " not loaded (launcher face)")
-          + (faceAmbient ? " ambient" : "");
-    }
-    String[] parts = trimmed.split("\\s+");
-    switch (parts[0]) {
-      case "list" -> {
-        List<String> all = watchFaces();
-        if (all.isEmpty()) return "none";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < all.size(); i++) {
-          if (i > 0) sb.append("; ");
-          sb.append(shortName(all.get(i)));
-        }
-        return sb.toString();
-      }
-      case "show" -> {
-        List<String> all = watchFaces();
-        if (all.isEmpty()) return "error: no watch faces declared";
-        String chosen = parts.length < 2 ? all.get(0) : resolveComponent(all, parts[1]);
-        if (chosen == null) return "error: no watch face " + parts[1];
-        pickedFace = chosen;
-        faceBound = true;
-        faceAmbient = false;
-        sendWearDebugBroadcast("watchface_bind", chosen);
-        if (enabled && watch() && !fw.behind.locked) {
-          if (!fw.behind.away) fw.behind.leave(true);
-          show(FACE);
-        }
-        return "ok";
-      }
-      case "remove" -> {
-        if (pickedFace != null) sendWearDebugBroadcast("watchface_unbind", pickedFace);
-        pickedFace = null;
-        faceBound = false;
-        faceVisible = false;
-        faceAmbient = false;
-        if (isShown() && (FACE.equals(screen) || FACES.equals(screen))) show(screen);
-        return "ok";
-      }
-      case "ambient" -> {
-        if (parts.length < 2) return faceAmbient ? "ambient on" : "ambient off";
-        if (parts[1].equals("on")) {
-          faceAmbient = true;
-          faceBurnIn = trimmed.contains("burnin");
-          faceLowBit = trimmed.contains("lowbit");
-          sendWearDebugBroadcast("watchface_ambient_on", pickedFace == null ? "clock" : pickedFace);
-          fw.dirty = true;
-          return "ok";
-        }
-        if (parts[1].equals("off")) {
-          faceAmbient = false;
-          faceBurnIn = false;
-          faceLowBit = false;
-          sendWearDebugBroadcast("watchface_ambient_off", pickedFace == null ? "clock" : pickedFace);
-          fw.dirty = true;
-          return "ok";
-        }
-        return "error: usage: watchface ambient [on [burnin] [lowbit]|off]";
-      }
-      default -> { return "error: usage: watchface [list|show [NAME]|remove|ambient on|off]"; }
-    }
-  }
-
   /** Handles {@code notifications [clear|dismiss N|open N|action N M|reply N M TEXT|ongoing [N]]}. */
   String notificationsCommand(String arg) {
     String trimmed = arg.trim();
@@ -453,14 +298,16 @@ final class ArtLauncher {
           for (int i = 0; i < ongoing.size(); i++) {
             if (i > 0) sb.append("; ");
             NotifEntry o = ongoing.get(i);
-            sb.append(i + 1).append(": ").append(o.title);
-            if (!o.text.isEmpty()) sb.append(" — ").append(o.text);
+            String title = o.ongoingTitle();
+            String status = o.ongoingStatus(fw.now());
+            sb.append(i + 1).append(": ").append(title);
+            if (!status.isEmpty()) sb.append(" — ").append(status);
           }
           return sb.toString();
         }
         int idx = parseIndex(parts[1], ongoing.size());
         if (idx < 0) return "error: no ongoing notification " + parts[1];
-        openNotificationIntent(ongoing.get(idx));
+        openOngoingIntent(ongoing.get(idx));
         return "ok";
       }
       case "dismiss" -> {
@@ -516,6 +363,10 @@ final class ArtLauncher {
   // ---- Input routing when launcher is shown ----
 
   void tap(float x, float y) {
+    if (watch() && TILES.equals(screen) && ArtWearTiles.of(vm).hasPluginActive()) {
+      ArtWearTiles.of(vm).tapPlugin(x, y);
+      return;
+    }
     layout();
     for (int i = items.size() - 1; i >= 0; i--) {
       Item item = items.get(i);
@@ -525,10 +376,8 @@ final class ArtLauncher {
         return;
       }
     }
-    if (watch() && FACE.equals(screen) && pickedFace != null) {
-      faceTapCount++;
-      sendWearDebugBroadcast("watchface_tap", pickedFace);
-      fw.dirty = true;
+    if (watch() && FACE.equals(screen) && ArtWearWatchFaces.of(vm).hasPicked()) {
+      ArtWearWatchFaces.of(vm).tap(x, y);
     }
   }
 
@@ -552,7 +401,8 @@ final class ArtLauncher {
           return;
         }
       } else if (TILES.equals(screen) && sideways) {
-        swipeTile(dx < 0 ? 1 : -1);
+        if (!ArtWearTiles.of(vm).swipe(dx < 0 ? 1 : -1)) show(FACE);
+        else fw.dirty = true;
         return;
       }
     } else {
@@ -561,26 +411,7 @@ final class ArtLauncher {
         return;
       }
     }
-    // Vertical scroll on scrollable lists
-    if (!sideways) {
-      scrollBy(Math.round(-dy));
-    }
-  }
-
-  private void swipeTile(int delta) {
-    List<String> list = activeTiles();
-    if (list.isEmpty()) {
-      if (delta < 0) show(FACE);
-      return;
-    }
-    int idx = currentTile == null ? -1 : list.indexOf(currentTile);
-    int next = idx + delta;
-    if (next < 0) {
-      show(FACE);
-    } else if (next < list.size()) {
-      currentTile = list.get(next);
-      show(TILES);
-    }
+    if (!sideways) scrollBy(Math.round(-dy));
   }
 
   void longPress(float x, float y) {
@@ -593,9 +424,7 @@ final class ArtLauncher {
         return;
       }
     }
-    if (watch() && FACE.equals(screen)) {
-      show(FACES);
-    }
+    if (watch() && FACE.equals(screen)) show(FACES);
   }
 
   String touch(String[] a) {
@@ -631,9 +460,7 @@ final class ArtLauncher {
     }
   }
 
-  void rotary(float delta) {
-    scrollBy(Math.round(delta * dp(36)));
-  }
+  void rotary(float delta) { scrollBy(Math.round(delta * dp(36))); }
 
   private void scrollBy(int dy) {
     layout();
@@ -653,17 +480,14 @@ final class ArtLauncher {
   }
 
   boolean key(int code) {
-    if (code == 4) { // BACK
-      back();
-      return true;
-    }
+    if (code == 4) { back(); return true; }
     if (NOTIFICATIONS.equals(screen) && replyActionIndex >= 0) {
-      if (code == 67 && replyDraft.length() > 0) { // DEL
+      if (code == 67 && replyDraft.length() > 0) {
         replyDraft.deleteCharAt(replyDraft.length() - 1);
         fw.dirty = true;
         return true;
       }
-      if (code == 66) { // ENTER -> send reply
+      if (code == 66) {
         sendActiveReply(replyDraft.toString());
         return true;
       }
@@ -724,14 +548,12 @@ final class ArtLauncher {
   int[] match(String query) {
     layout();
     String q = query.trim();
-    // Exact text or desc match first
     for (Item item : items) {
       if (item.y2 < 0 || item.y1 > fw.height) continue;
       if (item.text.equals(q) || item.desc.equals(q)) {
         return new int[]{(item.x1 + item.x2) / 2, (item.y1 + item.y2) / 2};
       }
     }
-    // Case-insensitive substring match
     String lower = q.toLowerCase(Locale.ROOT);
     for (Item item : items) {
       if (item.y2 < 0 || item.y1 > fw.height) continue;
@@ -749,21 +571,31 @@ final class ArtLauncher {
   // ---- Layout & Rendering ----
 
   BufferedImage render() {
+    if (watch() && TILES.equals(screen)) {
+      BufferedImage pluginImg = ArtWearTiles.of(vm).renderPlugin(fw.width, fw.height);
+      if (pluginImg != null) return pluginImg;
+    }
     layout();
-    BufferedImage image = Scratch.image(fw.width, fw.height);
+    BufferedImage base = null;
+    if (watch() && FACE.equals(screen)) {
+      base = ArtWearWatchFaces.of(vm).renderBackground(fw.width, fw.height);
+    }
+    BufferedImage image = base != null ? base : Scratch.image(fw.width, fw.height);
     Graphics2D g = image.createGraphics();
     try {
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
       g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
       boolean dark = watch() || fw.context.nightMode == 2;
-      if (watch()) {
-        g.setColor(Color.BLACK);
-        g.fillRect(0, 0, fw.width, fw.height);
-      } else {
-        Color top = dark ? new Color(0x161922) : new Color(0xE8EEF7);
-        Color bot = dark ? new Color(0x0E1016) : new Color(0xD3DFEF);
-        g.setPaint(new GradientPaint(0, 0, top, 0, fw.height, bot));
-        g.fillRect(0, 0, fw.width, fw.height);
+      if (base == null) {
+        if (watch()) {
+          g.setColor(Color.BLACK);
+          g.fillRect(0, 0, fw.width, fw.height);
+        } else {
+          Color top = dark ? new Color(0x161922) : new Color(0xE8EEF7);
+          Color bot = dark ? new Color(0x0E1016) : new Color(0xD3DFEF);
+          g.setPaint(new GradientPaint(0, 0, top, 0, fw.height, bot));
+          g.fillRect(0, 0, fw.width, fw.height);
+        }
       }
       Color fg = dark ? Color.WHITE : new Color(0x1A1C1E);
       Color sub = dark ? new Color(0xB8BDC7) : new Color(0x5A616E);
@@ -772,6 +604,8 @@ final class ArtLauncher {
 
       for (Item item : items) {
         if (item.y2 < 0 || item.y1 > fw.height) continue;
+        // When a WFF/plugin watch face painted the background, draw only overlay items (dot, ongoing chip).
+        if (base != null && !item.clickable && !"\u25CF".equals(item.text)) continue;
         int w = item.x2 - item.x1, h = item.y2 - item.y1;
         if (item.clickable || item.editable || item.selected) {
           g.setColor(item.selected ? accent : item.editable ? (dark ? new Color(0x1F2229) : Color.WHITE) : chip);
@@ -824,7 +658,7 @@ final class ArtLauncher {
     switch (screen) {
       case APPS -> layoutWatchApps();
       case NOTIFICATIONS -> layoutNotifications();
-      case TILES -> layoutWatchTiles();
+      case TILES -> ArtWearTiles.of(vm).layoutInto(items, fw.width, fw.height, dp(20));
       case FACES -> layoutWatchFaces();
       default -> layoutWatchFace();
     }
@@ -833,12 +667,18 @@ final class ArtLauncher {
   private void layoutWatchFace() {
     int w = fw.width, h = fw.height;
     String faceDesc = "Watch face";
-    if (pickedFace != null) {
-      String label = componentLabel(Kind.SERVICE, pickedFace);
-      int cy = h / 2 - dp(26);
+    ArtWearWatchFaces wf = ArtWearWatchFaces.of(vm);
+    if (wf.hasPicked()) {
+      String label = componentLabel(Kind.SERVICE, wf.pickedName());
+      int cy = h / 2 - dp(30);
       items.add(new Item(dp(16), cy, w - dp(16), cy + dp(34), label, faceDesc, false, false, false, false, null, () -> show(FACES)));
-      String status = faceAmbient ? "Ambient" : "Active";
-      items.add(new Item(dp(16), cy + dp(36), w - dp(16), cy + dp(58), status, "", false, false, false, false, null, null));
+      String status = wf.isAmbient() ? "Ambient" : "Active";
+      items.add(new Item(dp(16), cy + dp(36), w - dp(16), cy + dp(56), status, "", false, false, false, false, null, null));
+      int sy = cy + dp(60);
+      for (String slot : wf.slotSummaries()) {
+        items.add(new Item(dp(24), sy, w - dp(24), sy + dp(22), slot, slot, false, false, false, false, null, null));
+        sy += dp(24);
+      }
     } else {
       String time = formatClock("h:mm");
       String date = formatDate();
@@ -846,7 +686,6 @@ final class ArtLauncher {
       items.add(new Item(dp(12), cy, w - dp(12), cy + dp(56), time, faceDesc, false, false, false, false, null, () -> show(FACES)));
       items.add(new Item(dp(16), cy + dp(58), w - dp(16), cy + dp(80), date, "", false, false, false, false, null, null));
     }
-    // Notification dot & ongoing chip at bottom of face
     List<NotifEntry> active = activeNotifications();
     int bottomY = h - dp(52);
     if (!active.isEmpty()) {
@@ -856,9 +695,11 @@ final class ArtLauncher {
     List<NotifEntry> ongoing = ongoingNotifications(active);
     if (!ongoing.isEmpty()) {
       NotifEntry first = ongoing.get(0);
-      String chipText = first.text.isEmpty() ? first.title : first.text;
-      items.add(new Item(dp(36), bottomY, w - dp(36), bottomY + dp(32), chipText, first.title, true, false, false, false,
-          () -> openNotificationIntent(first), null));
+      String title = first.ongoingTitle();
+      String status = first.ongoingStatus(fw.now());
+      String chipText = status.isEmpty() ? title : status;
+      items.add(new Item(dp(36), bottomY, w - dp(36), bottomY + dp(32), chipText, title, true, false, false, false,
+          () -> openOngoingIntent(first), null));
     }
   }
 
@@ -867,9 +708,11 @@ final class ArtLauncher {
     items.add(new Item(pad, y, w - pad, y + dp(24), "Apps", "", false, false, false, true, null, null));
     y += dp(30);
     for (NotifEntry o : ongoingNotifications(activeNotifications())) {
-      String rowText = o.text.isEmpty() ? o.title : o.title + " — " + o.text;
-      items.add(new Item(pad, y, w - pad, y + dp(44), rowText, o.title, true, false, false, false,
-          () -> openNotificationIntent(o), null));
+      String title = o.ongoingTitle();
+      String status = o.ongoingStatus(fw.now());
+      String rowText = status.isEmpty() ? title : title + " — " + status;
+      items.add(new Item(pad, y, w - pad, y + dp(44), rowText, title, true, false, false, false,
+          () -> openOngoingIntent(o), null));
       y += dp(50);
     }
     for (LauncherApp app : launcherActivities()) {
@@ -880,38 +723,21 @@ final class ArtLauncher {
     contentHeight = y + scrollY + fw.height / 3;
   }
 
-  private void layoutWatchTiles() {
-    int w = fw.width, h = fw.height, pad = dp(20);
-    List<String> list = activeTiles();
-    if (list.isEmpty() || currentTile == null) {
-      items.add(new Item(pad, h / 2 - dp(16), w - pad, h / 2 + dp(16), "No tiles", "Tiles", false, false, false, false, null, null));
-      return;
-    }
-    String label = componentLabel(Kind.SERVICE, currentTile);
-    int idx = list.indexOf(currentTile) + 1;
-    int enters = tileEnterCount.getOrDefault(currentTile, 0);
-    items.add(new Item(pad, h / 2 - dp(42), w - pad, h / 2 - dp(12), label, "Tile " + idx + " of " + list.size(), false, false, false, false, null, null));
-    items.add(new Item(pad, h / 2 - dp(8), w - pad, h / 2 + dp(16), shortName(currentTile), "", false, false, false, false, null, null));
-    items.add(new Item(pad, h / 2 + dp(20), w - pad, h / 2 + dp(42), "Entered " + enters, "", false, false, false, false, null, null));
-  }
-
   private void layoutWatchFaces() {
     int w = fw.width, pad = dp(20), y = fw.height / 6 - scrollY;
+    ArtWearWatchFaces wf = ArtWearWatchFaces.of(vm);
     items.add(new Item(pad, y, w - pad, y + dp(24), "Watch faces", "", false, false, false, true, null, null));
     y += dp(30);
-    items.add(new Item(pad, y, w - pad, y + dp(44), "Clock", "Clock", true, false, pickedFace == null, false, () -> {
-      pickedFace = null;
-      faceBound = false;
-      faceVisible = false;
+    items.add(new Item(pad, y, w - pad, y + dp(44), "Clock", "Clock", true, false, !wf.hasPicked(), false, () -> {
+      wf.pickService(null);
       show(FACE);
     }, null));
     y += dp(50);
-    for (String face : watchFaces()) {
+    for (String face : wf.declaredFaces()) {
       String label = componentLabel(Kind.SERVICE, face);
-      boolean sel = face.equals(pickedFace);
+      boolean sel = face.equals(wf.pickedName());
       items.add(new Item(pad, y, w - pad, y + dp(44), label, face, true, false, sel, false, () -> {
-        pickedFace = face;
-        faceBound = false;
+        wf.pickService(face);
         show(FACE);
       }, null));
       y += dp(50);
@@ -1122,67 +948,8 @@ final class ArtLauncher {
     return out;
   }
 
-  private List<String> tiles() {
-    List<String> tileList = new ArrayList<>();
-    List<String> widgetList = new ArrayList<>();
-    if (fw.manifest == null) return tileList;
-    for (Info info : fw.manifest.components(Kind.SERVICE)) {
-      if (!info.enabled()) continue;
-      boolean isTile = false, isWidget = false;
-      for (ArtFilter f : info.filters()) {
-        if (f.actions.contains(ACTION_TILE)) isTile = true;
-        if (f.actions.contains(ACTION_APPWIDGET)) isWidget = true;
-      }
-      if (isTile) tileList.add(info.name());
-      else if (isWidget) widgetList.add(info.name());
-    }
-    tileList.addAll(widgetList);
-    return tileList;
-  }
-
-  private List<String> activeTiles() {
-    List<String> out = new ArrayList<>();
-    for (String t : tiles()) if (!removedTiles.contains(t)) out.add(t);
-    return out;
-  }
-
-  private List<String> watchFaces() {
-    List<String> out = new ArrayList<>();
-    if (fw.manifest == null) return out;
-    for (Info info : fw.manifest.components(Kind.SERVICE)) {
-      if (!info.enabled()) continue;
-      boolean isFace = false;
-      for (ArtFilter f : info.filters()) {
-        if (f.actions.contains(ACTION_WALLPAPER)
-            || f.categories.contains(CAT_WATCH_FACE)
-            || f.categories.contains(CAT_RUNTIME_FACE)) {
-          isFace = true;
-          break;
-        }
-      }
-      if (isFace) out.add(info.name());
-    }
-    return out;
-  }
-
-  private String resolveComponent(List<String> all, String requested) {
-    String pkg = fw.manifest == null ? "" : fw.manifest.packageName();
-    String norm = requested.startsWith(pkg + "/") ? requested.substring(pkg.length() + 1) : requested;
-    if (norm.startsWith(".") && !pkg.isEmpty()) norm = pkg + norm;
-    for (String c : all) {
-      if (c.equals(norm) || c.endsWith("." + norm) || shortName(c).equals(requested)) return c;
-    }
-    return null;
-  }
-
-  private String shortName(String name) {
-    String pkg = fw.manifest == null ? "" : fw.manifest.packageName();
-    if (!pkg.isEmpty() && name.startsWith(pkg + ".")) return name.substring(pkg.length());
-    int dot = name.lastIndexOf('.');
-    return dot >= 0 ? name.substring(dot + 1) : name;
-  }
-
   private String componentLabel(Kind kind, String name) {
+    if (name == null) return "";
     if (fw.manifest == null) return shortName(name);
     Info info = fw.manifest.component(kind, name);
     if (info != null) {
@@ -1195,6 +962,13 @@ final class ArtLauncher {
       if (label != null && !label.isEmpty()) return label;
     }
     return shortName(name);
+  }
+
+  private String shortName(String name) {
+    String pkg = fw.manifest == null ? "" : fw.manifest.packageName();
+    if (!pkg.isEmpty() && name.startsWith(pkg + ".")) return name.substring(pkg.length());
+    int dot = name.lastIndexOf('.');
+    return dot >= 0 ? name.substring(dot + 1) : name;
   }
 
   private String resolveInfoLabel(Info info) {
@@ -1221,7 +995,6 @@ final class ArtLauncher {
     String pkg = fw.manifest.packageName();
     String targetName = info.target() != null ? info.target() : info.name();
     String wantedAffinity = affinityOf(info);
-    // Check if an existing task on the stack matches this activity's affinity
     Screen match = null;
     for (Screen s : fw.stack) {
       if (s.finishing) continue;
@@ -1231,13 +1004,12 @@ final class ArtLauncher {
       }
     }
     if (match != null) {
-      // Bring matching task to top of stack if it's behind another task
       bringTaskToFront(match);
       Obj intent = Intents.launcher(info.name(), pkg);
       Intents.of(intent).flags = 0x10200000; // NEW_TASK | RESET_TASK_IF_NEEDED
       int mode = info.launchMode();
       Screen top = fw.stack.peek();
-      if (mode == 2 && top != null) { // singleTask: finish activities above target and deliver onNewIntent
+      if (mode == 2 && top != null) { // singleTask
         Screen targetScreen = null;
         for (Screen s : fw.stack) if (!s.finishing && s.name().equals(targetName)) { targetScreen = s; break; }
         if (targetScreen != null) {
@@ -1259,12 +1031,11 @@ final class ArtLauncher {
       }
       return;
     }
-    // No matching task yet: start fresh
     leave();
     fw.behind.away = false;
     fw.behind.locked = false;
     Obj intent = Intents.launcher(info.name(), pkg);
-    Intents.of(intent).flags = 0x10200000; // NEW_TASK | RESET_TASK_IF_NEEDED
+    Intents.of(intent).flags = 0x10200000;
     Launches.start(vm, null, intent, -1);
     fw.tick();
   }
@@ -1326,13 +1097,17 @@ final class ArtLauncher {
     fw.tick();
   }
 
-  // ---- Notifications bridge (reads guest NotificationManager) ----
+  // ---- Notifications bridge (reads guest NotificationManager + ArtWearOngoing) ----
 
   private record NotifAction(String title, Obj pendingIntent, Object remoteInputs, String remoteInputKey, String remoteInputLabel, List<String> choices) {}
 
   private record NotifEntry(String key, String tag, int id, long postTime, String title, String text, String fullText,
-                            boolean ongoing, boolean ongoingExt, boolean autoCancel, boolean groupSummary, String group,
-                            Obj contentIntent, List<NotifAction> actions) {}
+                            boolean ongoing, ArtWearOngoing wearOngoing, boolean autoCancel, boolean groupSummary, String group,
+                            Obj contentIntent, List<NotifAction> actions) {
+    String ongoingTitle() { return wearOngoing != null && !wearOngoing.title.isEmpty() ? wearOngoing.title : title; }
+    String ongoingStatus(long elapsedMs) { return wearOngoing != null ? wearOngoing.status(elapsedMs) : text; }
+    Obj ongoingTouch() { return wearOngoing != null && wearOngoing.touchIntent != null ? wearOngoing.touchIntent : contentIntent; }
+  }
 
   private List<NotifEntry> activeNotifications() {
     List<NotifEntry> raw = new ArrayList<>();
@@ -1358,15 +1133,14 @@ final class ArtLauncher {
         String text = bundleText(extrasObj, "android.text");
         String bigText = bundleText(extrasObj, "android.bigText");
         String fullText = !bigText.isEmpty() ? bigText : text;
-        boolean ongoingExt = extrasObj != null && (int) vm.call(extrasObj, "containsKey", "(Ljava/lang/String;)Z", EXTRA_ONGOING) != 0;
         Obj contentIntent = fieldObj(notif, "Landroid/app/Notification;", "Landroid/app/PendingIntent;", "contentIntent") instanceof Obj pi ? pi : null;
+        ArtWearOngoing wearOngoing = ongoing ? ArtWearOngoing.decode(vm, notif, title, text, contentIntent) : null;
         List<NotifAction> actions = extractActions(notif);
         String key = id + "|" + (tag.isEmpty() ? "null" : tag);
         raw.add(new NotifEntry(key, tag.isEmpty() ? null : tag, id, postTime, title, text, fullText,
-            ongoing, ongoingExt, autoCancel, groupSummary, group, contentIntent, actions));
+            ongoing, wearOngoing, autoCancel, groupSummary, group, contentIntent, actions));
       }
     } catch (RuntimeException ignored) {}
-    // Filter out group summary when children of the same group are present
     Set<String> groupsWithChildren = new HashSet<>();
     for (NotifEntry n : raw) if (!n.groupSummary && !n.group.isEmpty()) groupsWithChildren.add(n.group);
     List<NotifEntry> out = new ArrayList<>();
@@ -1374,7 +1148,6 @@ final class ArtLauncher {
       if (n.groupSummary && groupsWithChildren.contains(n.group)) continue;
       out.add(n);
     }
-    // Newest first
     out.sort(Comparator.comparingLong(NotifEntry::postTime).reversed());
     return out;
   }
@@ -1415,8 +1188,14 @@ final class ArtLauncher {
   private void openNotificationIntent(NotifEntry n) {
     if (n.contentIntent == null) return;
     if (n.autoCancel) dismissNotification(n);
-    if (TILES.equals(screen) && currentTile != null) tileStartedFrom = currentTile;
     PendingIntents.of(vm).send(n.contentIntent, 0, null, null, null, false);
+    fw.tick();
+  }
+
+  private void openOngoingIntent(NotifEntry n) {
+    Obj touch = n.ongoingTouch();
+    if (touch == null) return;
+    PendingIntents.of(vm).send(touch, 0, null, null, null, false);
     fw.tick();
   }
 
@@ -1459,18 +1238,6 @@ final class ArtLauncher {
     } catch (RuntimeException ignored) {}
   }
 
-  private void sendWearDebugBroadcast(String event, String component) {
-    try {
-      Obj intent = vm.allocate(Intents.TYPE);
-      vm.call(intent, "<init>", "(Ljava/lang/String;)V",
-          event.startsWith("tile_") ? ACTION_TILE_REQUEST_UPDATE
-              : event.startsWith("watchface_") ? ACTION_WF_REQUEST_STATE : ACTION_WEAR_DEBUG_SURFACE);
-      vm.call(intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", "event", event);
-      vm.call(intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", "component", component);
-      Broadcasts.of(vm).send(intent, null, false, null, null, null);
-    } catch (RuntimeException ignored) {}
-  }
-
   // ---- Utilities ----
 
   private int dp(int n) { return Math.round(n * fw.dpi / 160f); }
@@ -1498,11 +1265,8 @@ final class ArtLauncher {
   }
 
   private Object fieldObj(Obj obj, String owner, String type, String name) {
-    try {
-      return vm.get(DexFile.fieldRef(owner, type, name), obj);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    try { return vm.get(DexFile.fieldRef(owner, type, name), obj); }
+    catch (RuntimeException e) { return null; }
   }
 
   private int fieldInt(Obj obj, String owner, String name) {

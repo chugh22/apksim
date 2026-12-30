@@ -61,7 +61,7 @@ public final class Main {
   private final java.util.Map<String, String> arguments = new java.util.LinkedHashMap<>();
   private final java.util.Map<String, Object> launchFlags = new java.util.HashMap<>();
   private String permissions = "ask";
-  private String activity, device = "phone", locale = "en-US";
+  private String activity, device = "phone", locale = "en-US", watchfaceApk;
   private int port = -1, timeout, anrTimeout = 5, maxFps = 120;
   private final Vm[] running = new Vm[1];
   private boolean gles = true, moveSharedData;
@@ -168,6 +168,8 @@ public final class Main {
               System.setProperty("apksim.deps", "true");
             } else if (value.startsWith("-Dapksim.deps.packages=")) {
               System.setProperty("apksim.deps.packages", value.substring("-Dapksim.deps.packages=".length()));
+            } else if (value.startsWith("-Dapksim.tileHost=")) {
+              System.setProperty("apksim.tileHost", value.substring("-Dapksim.tileHost=".length()));
             } else {
               throw new IllegalArgumentException("ART does not support arbitrary --jvm options");
             }
@@ -225,7 +227,11 @@ public final class Main {
           case "--wifi-signal" -> wifiSignalOpt = Connectivity.Profile.parseSignal(value);
           case "--header" -> ArtDownloader.parseHeader(value, downloadHeaders);
           case "--header-file" -> headerFile = Path.of(value).toAbsolutePath();
-          case "--watchface-apk" -> faces.add(Path.of(value).toAbsolutePath().normalize());
+          case "--watchface-apk" -> {
+            Path face = Path.of(value).toAbsolutePath().normalize();
+            faces.add(face);
+            watchfaceApk = face.toString();
+          }
           case "--plugin" -> plugins.add(Path.of(value).toAbsolutePath());
           case "--adb" -> adbPort = value.equals("auto") ? 0 : number(value, 65535);
           case "--instrument" -> {
@@ -893,6 +899,10 @@ public final class Main {
         app.launcher.startAtHome();
       } else if (!noActivity) {
         app.launch(target, launchFlags);
+      }
+      if (app.launcher.enabled() && watchfaceApk != null) {
+        String wfRes = ArtWearWatchFaces.of(vm).command("show " + watchfaceApk);
+        if (wfRes.startsWith("error:")) throw new IllegalArgumentException(wfRes);
       }
       AppRestarts.check(vm);
       for (String b : broadcasts) {

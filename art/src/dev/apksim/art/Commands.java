@@ -302,8 +302,9 @@ final class Commands {
       case "unlock" -> fw.behind.back();
       case "launcher" -> { return fw.launcher.launcherCommand(arg); }
       case "notifications" -> { return fw.launcher.notificationsCommand(arg); }
-      case "tile" -> { return fw.launcher.tileCommand(arg); }
-      case "watchface" -> { return fw.launcher.watchfaceCommand(arg); }
+      case "tile" -> { return ArtWearTiles.of(vm).command(arg); }
+      case "watchface" -> { return ArtWearWatchFaces.of(vm).command(arg); }
+      case "complication" -> { return ArtWearComplications.of(vm).command(arg); }
       case "rotary" -> {
         float delta;
         try { delta = Float.parseFloat(arg.trim()); }

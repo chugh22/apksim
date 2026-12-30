@@ -152,6 +152,13 @@ with `addActivityResultHandler`. Return an `ActivityReply` with a result code an
 or null to let the next handler try. Built-in commands, system screens and the app's own activities
 take precedence. These hooks are local to the default process.
 
+On a watch, use `--launcher --no-activity` to start on the face. Pass `--watchface-apk FACE.apk`
+to select a Watch Face Format APK at startup. Use `watchface set 0 battery` for a face with slot 0,
+or `watchface ambient on burnin` to exercise its ambient layout. Use `tile list` and `tile show SERVICE`
+to open a tile, and `complication list`, `complication show SERVICE` and `complication refresh` to
+inspect data from the app. The built-in renderer supports a subset of ProtoLayout and Watch Face Format.
+Glance widgets still require a renderer plugin. Binding a wallpaper service alone does not draw its canvas.
+
 For Wear, a plugin can implement `TileRenderer` and register it with `addTileRenderer`.
 Use `tile show SERVICE [tile|large|small]`, `tile`, `tile refresh`, `tile hide` and `tile remove`.
 A plugin can also register a `WatchFaceRenderer` with `addWatchFaceRenderer`. Supply a separate

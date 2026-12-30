@@ -232,6 +232,17 @@ final class Services {
         return true;
       }
     }
+    Obj wearBinder = ArtWearTiles.systemBinder(vm, peer);
+    if (wearBinder != null) {
+      Obj name = Component.peer(new Component("com.google.android.wearable.app", "dev.apksim.TileUpdates"));
+      Client client;
+      synchronized (this) { client = clients.computeIfAbsent(connection, k -> new Client()); }
+      Tasks.execute(vm, executor, () -> {
+        synchronized (this) { if (clients.get(connection) != client) return; }
+        vm.call(connection, "onServiceConnected", "(" + Component.TYPE + BINDER + ")V", name, wearBinder);
+      });
+      return true;
+    }
     if (vm.processes != null && vm.processes.bindService(peer, connection, flags, executor)) return true;
     return bindLocal(peer, connection, flags, executor);
   }
@@ -402,6 +413,13 @@ final class Services {
     if (self == null) return Platform.MISSING;
     Services all = of(vm);
     if (owner.equals(WORK)) return work(vm, all, method, self, a);
+    if (owner.equals(WALLPAPER)) {
+      if (method.equals("onBind(" + INTENT + ")" + BINDER)) {
+        return Binders.host(vm, "android.service.wallpaper.IWallpaperService", (code, data, reply, flags) -> true);
+      }
+      if (method.equals("<init>()V") || method.equals("onCreate()V") || method.equals("onDestroy()V")) return null;
+      return Platform.MISSING;
+    }
     Running r;
     synchronized (all) { r = all.byService.get(self); }
     switch (method) {
@@ -449,6 +467,7 @@ final class Services {
 
   /** IntentService: one worker thread that handles each start in turn, then stops the service. */
   static final String WORK = "Landroid/app/IntentService;";
+  static final String WALLPAPER = "Landroid/service/wallpaper/WallpaperService;";
   private record Worker(Obj thread, Obj handler) {}
   private final Map<Obj, Object> workers = new IdentityHashMap<>();
 

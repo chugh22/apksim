@@ -214,22 +214,21 @@ public final class LauncherTest {
       // Swipe left from face -> first tile
       expect("ok", vm.framework.command("swipe 380 227 100 227"));
       expect("tiles", vm.framework.command("launcher"));
-      expect(".ClockTile shown", vm.framework.command("tile"));
-      check(vm.framework.command("nodes").contains("Clock Tile"), "tile node");
+      check(vm.framework.command("tile").contains(".ClockTile"), "first tile: " + vm.framework.command("tile"));
 
       // Swipe left -> second tile
       expect("ok", vm.framework.command("swipe 380 227 100 227"));
-      expect(".StepsTile shown", vm.framework.command("tile"));
+      check(vm.framework.command("tile").contains(".StepsTile"), "second tile: " + vm.framework.command("tile"));
 
       // Swipe right -> back to first tile, then right again -> face
       expect("ok", vm.framework.command("swipe 100 227 380 227"));
-      expect(".ClockTile shown", vm.framework.command("tile"));
+      check(vm.framework.command("tile").contains(".ClockTile"), "back to first tile");
       expect("ok", vm.framework.command("swipe 100 227 380 227"));
       expect("face", vm.framework.command("launcher"));
 
       // tile show / tile remove
-      expect("ok", vm.framework.command("tile show .StepsTile"));
-      expect(".StepsTile shown", vm.framework.command("tile"));
+      expect("ok dev.apksim.viewfixture/.StepsTile", vm.framework.command("tile show .StepsTile"));
+      check(vm.framework.command("tile").contains(".StepsTile"), "shown StepsTile");
       expect("ok", vm.framework.command("tile remove"));
       expect("face", vm.framework.command("launcher"));
 
@@ -244,15 +243,22 @@ public final class LauncherTest {
       String tapFace = vm.framework.command("tap-text Plain Face");
       check(tapFace.startsWith("tapped "), "tap Plain Face: " + tapFace);
       expect("face", vm.framework.command("launcher"));
-      check(vm.framework.command("watchface").contains(".PlainFace visible"), "picked face status");
+      check(vm.framework.command("watchface").contains(".PlainFace"), "picked face status: " + vm.framework.command("watchface"));
+      expect("ok 0=battery RANGED_VALUE", vm.framework.command("watchface set 0 battery"));
+      check(vm.framework.command("watchface").contains("slots=0:battery(100%)"), "slot status: " + vm.framework.command("watchface"));
+      expect("ok", vm.framework.command("watchface style color=blue"));
+      check(vm.framework.command("watchface").contains("style=color=blue"), "style status: " + vm.framework.command("watchface"));
       expect("ok", vm.framework.command("watchface ambient on burnin"));
-      check(vm.framework.command("watchface").contains("ambient"), "ambient status");
+      check(vm.framework.command("watchface").contains("ambient burnin"), "ambient status: " + vm.framework.command("watchface"));
       expect("ok", vm.framework.command("watchface remove"));
       expect("clock", vm.framework.command("watchface"));
 
-      // Pump looper so broadcasts deliver
-      vm.framework.tick();
-      check(events.contains("tile_enter") && events.contains("watchface_bind"), "wear debug broadcasts: " + events);
+      // System complications & binary ongoing timer formatting
+      String sysComps = vm.framework.command("complication system");
+      check(sysComps.contains("battery=100%") && sysComps.contains("heart-rate=--"), "system complications: " + sysComps);
+      expect("01:06", new ArtWearOngoing.Timer(0L, false, 66_000L).text(99_000L));
+      expect("01:30", new ArtWearOngoing.Timer(90_000L, true, 0L).text(50_000L));
+      expect("-00:05", new ArtWearOngoing.Timer(10_000L, true, 15_000L).text(15_000L));
     }
   }
 

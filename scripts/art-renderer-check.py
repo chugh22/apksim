@@ -15,12 +15,12 @@ from art_plugin_check import build_plugin
 from png_pixels import read_png
 
 
-def check(tmp):
+def check(tmp, launcher=False):
     wear = Path("testapks/wearapp")
     face = (wear / "formatface/build/outputs/apk/debug/formatface-debug.apk").resolve()
     app = wear / "build/outputs/apk/debug/wearapp-debug.apk"
     assert app.exists() and face.exists(), "build :assembleDebug and :formatface:assembleDebug in testapks/wearapp"
-    flags = []
+    flags = ["--launcher"] if launcher else []
     for name in ("Renderers", "FormatRenderer"):
         jar = build_plugin(tmp, Path("scripts/renderer-plugin") / (name + ".java"), "check." + name)
         flags.extend(["--plugin", jar])
@@ -51,6 +51,19 @@ def check(tmp):
                 shot = tmp / "frame.png"
                 expect("shot " + str(shot))
                 return read_png(shot)[2]
+
+            if launcher:
+                expect("tile show ClockTile")
+                expect("settle", "settled")
+                expect("nodes", "Drawn by a plugin")
+                expect("tile refresh")
+                expect("tile", "container=-1 ear")
+                expect("tile show CounterWidgetService small")
+                expect("settle", "settled")
+                expect("tile", "container=2 ea")
+                expect("tile remove")
+                expect("launcher", "face")
+                return
 
             expect("tile list", "ClockTile")
             expect("tile show ClockTile")
@@ -100,5 +113,7 @@ def check(tmp):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        check(Path(folder), launcher=True)
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         check(Path(folder))

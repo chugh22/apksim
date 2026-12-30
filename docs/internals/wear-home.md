@@ -117,3 +117,13 @@ the recorded `home`.
 - A swipe to the right on the face, and one down.
 - Recents: one stack holds every task, so an app started from the list is above the one it left, and Back from it leads there.
 - `serve`, `beam` and `mcp` do not take the option.
+
+## ART launcher
+
+With `--launcher`, `ArtWearTiles` asks the plugin adapter for a renderer before binding a guest
+tile service. The adapter enters the tile when it binds. Switching services closes the old one,
+and the text exposed by `nodes` comes from the rendered view. Without the launcher the same
+adapter handles direct commands in `ServicePlugins`. `scripts/art-renderer-check.py` exercises
+both paths, including switching from a tile to a widget. `ArtWearWatchFaces` loads the selected
+face and `ArtWearComplications` asks the guest for its data. A separate face APK needs an
+explicit read grant through `--watchface-apk`.
