@@ -39,7 +39,11 @@ When `runtime/libwebview.dylib` is installed on macOS (or `--webview offline|on`
 reports the adapter as `com.android.webview` version `1.0-apksim` and `android.software.webview`.
 `--webview on` routes `http`/`https` `WKURLSchemeTask` requests and RFC 6455 WebSockets through
 `WebTransport`/`WebRequests`/`WebSockets` while keeping WebKit's direct network proxy closed.
-`WebControllers` keeps service worker settings and a client for each VM. Workers never run.
+`WebServiceWorkers` keeps registrations in the VM by profile and origin and selects the longest
+matching scope. WebKit's scheme handler supplies the page, so a script in that page implements
+registration and dispatches fetch events. Worker script requests use the guest's service worker
+client and transport. There is no separate worker thread or interception of HTML resource tags.
+`WebViewTest` and `WebOnlineTest` exercise the adapter and its transport.
 Tracing records at most 1,024 local navigation timestamps, without URLs or page contents.
 There are no Chromium events. The plain markup renderer advertises no browser package.
 AndroidX loads the kit's `SupportLibReflectionUtil` in the guest. In offline mode the converter

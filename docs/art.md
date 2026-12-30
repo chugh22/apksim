@@ -525,12 +525,12 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `WebStorage.deleteAllData()`, `GeolocationPermissions`, `ServiceWorkerController`, and per-profile proxy
   overrides) and `PROXY_OVERRIDE` / `PROXY_OVERRIDE_REVERSE_BYPASS` (`ProxyController`) route HTTP/HTTPS and
   WebSocket traffic through `http://`, `https://` (TLS-wrapped), or `direct://` rules while respecting bypass
-  rules and `--no-network`; `socks://` proxy schemes are rejected. Service Workers run via an injected in-page
+  rules and `--no-network`. ART rejects `socks://` proxy rules. The macOS adapter provides an in-page
   `navigator.serviceWorker` + `CacheStorage` runtime (`register`, `install`, `activate`, `fetch`/`respondWith`,
   `message`, `clients.claim`, `ready`, `unregister`, per-profile registration persistence) whose script loads
   and `fetch()` calls route through `ServiceWorkerClient.shouldInterceptRequest` and honor
-  `ServiceWorkerWebSettings.getBlockNetworkLoads()`; limits: runs in-page rather than an out-of-process worker
-  thread, intercepts `fetch()` (not raw HTML element subresource tags), and Push/BackgroundSync are unsupported.
+  `ServiceWorkerWebSettings.getBlockNetworkLoads()`. This implementation intercepts JavaScript `fetch()`.
+  HTML elements that load their own resources bypass it. It has no separate worker thread, Push or Background Sync.
   `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
   `WebMessagePort` transfer to and from JavaScript (`window.onmessage` and `event.ports`), and
   AndroidX `WebViewCompat.addWebMessageListener` work on macOS WKWebView pages (both offline and
@@ -539,8 +539,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   In `--webview offline`, an explicit HTTPS base with a valid host and no credentials gives in-memory
   HTML its origin on macOS, other bases use `about:blank`, and the page cannot fetch web resources.
   Add `--no-network` to also restrict the APK's own network access. When the macOS WebKit adapter is
-  installed, `Packages` reports `com.android.webview` and `android.software.webview`. It remembers
-  service worker settings without running workers.
+  installed, `Packages` reports `com.android.webview` and `android.software.webview`.
   Traces include local navigation times only. Pages with an HTTPS base share cookies with the guest's
   `CookieManager`. A change may take a moment to appear in an open page. HttpOnly values stay in
   the guest. Script can briefly see its own write under the same name until the manager next reads
