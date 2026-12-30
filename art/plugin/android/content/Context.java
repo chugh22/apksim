@@ -15,5 +15,6 @@ public abstract class Context {
     return bindService(intent, flags, getMainExecutor(), connection);
   }
   public abstract boolean bindService(Intent intent, int flags, Executor executor, ServiceConnection connection);
+  public abstract void sendBroadcast(Intent intent);
   public abstract void unbindService(ServiceConnection connection);
 }

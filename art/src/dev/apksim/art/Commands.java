@@ -205,7 +205,7 @@ final class Commands {
     } catch (NumberFormatException e) { return "error: invalid touch arguments"; }
   }
 
-  private static int[] numbers(String arg, int min, int max) {
+  static int[] numbers(String arg, int min, int max) {
     String[] parts = arg.trim().split("\\s+");
     if (parts.length < min || parts.length > max) return null;
     int[] out = new int[parts.length];
@@ -264,7 +264,12 @@ final class Commands {
     int space = line.indexOf(' ');
     String verb = space < 0 ? line : line.substring(0, space);
     String arg = space < 0 ? "" : line.substring(space + 1);
-    if (s == null && !fw.launcher.isShown()) switch (verb) {
+    if (!fw.launcher.enabled() && fw.plugins != null) {
+      String response = fw.plugins.wearCommand(verb, arg);
+      if (response != null) return response;
+    }
+    if (s == null && !fw.launcher.isShown()
+        && !(verb.equals("shot") && fw.plugins != null && fw.plugins.showingWear())) switch (verb) {
       case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "rotary", "swipe", "drag", "pinch",
            "type", "type64", "keyboard", "ui", "nodes", "insets", "viewtree", "shot", "redraw", "recreate",
            "process-death" -> { return "error: no activity"; }

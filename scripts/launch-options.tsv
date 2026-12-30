@@ -34,6 +34,7 @@ option	value	cli	serve	beam	mcp	note
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	server-only	optional DEX interpreter (docs/art.md) or the user's Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
+--es	pair	yes	no: art only	no: art only	no: art only	string extra for the art launch intent
 --ez	pair	yes	no: art only	no: art only	no: art only	boolean extra for the art launch intent
 --feature	value	yes	yes	yes	yes	
 --float-on-top	flag	yes	no: places the Mac window	no: places the Mac window	no: places the Mac window	
@@ -124,6 +125,7 @@ option	value	cli	serve	beam	mcp	note
 --video	value	yes	yes	yes	yes	
 --wifi	value	yes	yes	yes	yes	
 --wifi-signal	value	yes	yes	yes	yes	
+--watchface-apk	value	yes	no: local ART resource APK	no: local ART resource APK	no: local ART resource APK	watch face plugin resources
 --webview	value	yes	no: local ART browser adapter	no: local ART browser adapter	no: native adapter	offline or online pages on macOS
 --window	value	yes	no: serve runs its instances headless	server-only	no: the MCP server has its own window argument	with --instrument: a window that only watches the tests (issue 881)
 --window-x	value	yes	no: positions the Mac window	no: positions the Mac window	no: positions the Mac window	

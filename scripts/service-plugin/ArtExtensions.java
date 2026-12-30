@@ -16,6 +16,12 @@ public final class ArtExtensions implements ApksimPlugin {
     String greeting = new JSONObject("{\"message\":\"hello\"}").getString("message");
     context.addControlCommand("example.echo", arg -> greeting + " " + arg);
     context.addControlCommand("activity", arg -> "shadowed");
+    context.addControlCommand("example.multiline", arg -> "one\ntwo");
+    try {
+      context.addControlCommand("example.echo", arg -> "duplicate");
+      throw new AssertionError("duplicate verb");
+    } catch (IllegalArgumentException expected) {}
+    context.addActivityResultHandler(intent -> null);
     context.addActivityResultHandler(intent -> "example.choose".equals(intent.getAction())
         ? new PluginContext.ActivityReply(-1, new Intent("example.answer").putExtra("text", greeting))
         : null);

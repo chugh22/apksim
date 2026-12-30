@@ -190,6 +190,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   guest file, worker, graphics and optional SQLite and Compose tests, then uses real APKs for control, authentication, screenshots, locale and failure cases.
   `testapks/platform-fixture` prints what platform classes answer (`expected.txt`) and the calls on its fragments (`parts.txt`, the
   default engine's log). `scripts/art-cycle-check.py` sends its `Cycle` activity home and back, ends its process and answers it, and swipes back in `Swipe`.
+  `scripts/art-processes-check.py watchdog` builds the slow child fixture with SDK 36 and checks ANR ownership.
   `scripts/art-processes-check.py [quick]` checks `--processes declared` on ART (app-processes.md). `art-check.py` runs it on Unix with SQLite (JDK 22+).
   `art-check.py` also runs `testapks/manifest-fixture` and `result-fixture` against what a device logs.
   `cjk-signs-font.py` rebuilds ART's `NotoSansCJK-Signs.ttf` (card suits, sun, telephone and others that a phone takes from its Chinese font) with fontTools.
@@ -1686,6 +1687,8 @@ fixture's tiles and widget with it, after the complications; `wear-tile-pixels.p
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and
 `ci-smoke.sh` names it with `WEAR_TILE_HOST`. It has a `gradle.properties` of its own too: in CI, R8 ran out of Metaspace
 with Gradle's default, and the build hung until the job's time was up.
+`python3 scripts/art-renderer-check.py` runs the ART plugin adapter with the Wear app and format face debug APKs.
+It checks service callbacks, screenshots, widget updates, a renderer failure, taps and ambient mode.
 `scripts/renderer-plugin-check.sh APK OUT [IMAGE]` (part `wear`, 7 s) has a plugin draw some of them (external-binders.md "A renderer for tiles and
 widgets"). It compiles `scripts/renderer-plugin/` first, so it needs a JDK, with the image too.
 

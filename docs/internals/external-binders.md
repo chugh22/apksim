@@ -158,4 +158,10 @@ needed when a renderer takes every tile. `TileRenderers` holds them; without a p
 
 `scripts/renderer-plugin-check.sh` runs a small one, `scripts/renderer-plugin/Renderers.java`.
 Not done: a renderer in the app's other processes. A plugin's code shares the JDK's, Android's and the API's classes only, so it brings its own AndroidX.
-The standalone interpreter shows no tiles, and refuses `addTileRenderer` with an `UnsupportedOperationException`.
+On ART, `WearRenderers` keeps the active tile or face in the plugin adapter. The renderer can bind its
+own app's explicit service, with the guest's original Parcel storage. A widget update endpoint survives
+closing the view until another one replaces it. Tile ids and registrations are scoped to the guest.
+The adapter paints a full-screen View or TextView, dispatches clicks and reports renderer failures in the
+status and on screen. The optional `WatchFaceRenderer` reads bounded entries under `res/` during open.
+Only the launched APK and files explicitly supplied with `--watchface-apk` are selectable by direct control.
+The format fixture reads the scene background. The adapter does not run an Android WallpaperService.

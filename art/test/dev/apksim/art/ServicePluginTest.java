@@ -36,6 +36,7 @@ public final class ServicePluginTest {
     Framework fw = vm.framework;
     fw.launch("Landroid/app/Activity;");
     if (!fw.command("example.echo two words").equals("hello two words")
+        || !fw.command("example.multiline").startsWith("error:")
         || !fw.command("activity").equals("android.app.Activity")) throw new AssertionError("command routing");
     Obj intent = Intents.explicit("example.external", "example.external.Chooser");
     if (plugins.activity(intent, 8) != null) throw new AssertionError("unexpected match");

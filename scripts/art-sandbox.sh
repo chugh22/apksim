@@ -77,7 +77,7 @@ art_sandbox() {
       -Dapksim.networkTrust=*) [[ "${e#*=}" == inline:* ]] || files+=("${e#*=}") ;;
       -Dapksim.experimental.gmsLocation=true) files+=("$ROOT/work/experimental/portable-fused.jar") ;;
       -Dapksim.experimental.gmsWearable=true) files+=("$ROOT/work/experimental/portable-wearable.jar") ;;
-      -Dapksim.plugin.*=*) files+=("${e#*=}") ;;
+      -Dapksim.plugin.*=*|-Dapksim.watchfaceApk=*) files+=("${e#*=}") ;;
       -Dapksim.ble.*=*)
         case "${e#*=}" in
           battery|battery:*|heart-rate|heart-rate:*|'{'*|'['*) ;;

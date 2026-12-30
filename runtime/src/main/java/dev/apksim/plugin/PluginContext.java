@@ -40,4 +40,9 @@ public interface PluginContext {
    * all the launch's plugins.
    */
   void addTileRenderer(TileRenderer renderer);
+
+  /** Optional ART host for a plugin that renders a Watch Face Format resource package. */
+  default void addWatchFaceRenderer(WatchFaceRenderer renderer) {
+    throw new UnsupportedOperationException("watch face renderer");
+  }
 }

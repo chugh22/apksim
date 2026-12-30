@@ -5,6 +5,7 @@ Runs scripts/app-processes-check.sh, which the default engine must pass too, on 
 DeepBinder, DeepWork and DeepNotifications screens, that no process is left however the app ends, that the endpoint answers nobody without its key, and
 that an app without android:process gets none of it.
 Usage (JDK 22+): art-processes-check.py [quick]     (quick: without app-processes-check.sh, about a minute less)
+Use art-processes-check.py watchdog for the slow-start and child ANR regression (Android SDK 36).
 """
 
 from contextlib import ExitStack
@@ -240,6 +241,107 @@ def remote_activity(tmp):
     app.end()
 
 
+def watchdog(tmp):
+    """A healthy child can start more slowly than the hub's ANR timeout. A stuck child still times out."""
+    from art_jdk import tool
+    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
+    android = sdk / "platforms/android-36/android.jar"
+    tools = sdk / "build-tools/36.0.0"
+    source = tmp / "SlowApp.java"
+    source.write_text("""package dev.apksim.slow;
+import android.app.*;
+import android.os.*;
+import android.content.*;
+import android.view.*;
+public class SlowApp extends Application {
+  public void onCreate() {
+    super.onCreate();
+    if (getProcessName().endsWith(":child")) SystemClock.sleep(2600);
+  }
+  public static class Hub extends Activity {
+    public boolean dispatchTouchEvent(MotionEvent event) {
+      if (event.getAction() == 1) startActivity(new Intent(this, Child.class));
+      return true;
+    }
+  }
+  public static class Child extends Activity {
+    public boolean dispatchTouchEvent(MotionEvent event) {
+      if (event.getAction() == 1) SystemClock.sleep(5500);
+      return true;
+    }
+  }
+}
+""")
+    manifest = tmp / "AndroidManifest.xml"
+    manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.slow">
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+ <application android:name=".SlowApp" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+  <activity android:name=".SlowApp$Hub" android:exported="true" />
+  <activity android:name=".SlowApp$Child" android:process=":child" android:exported="true" />
+ </application>
+</manifest>
+''')
+    apk = tmp / "watchdog.apk"
+    subprocess.run([tool("javac"), "--release", "11", "-cp", android, "-d", tmp, source], check=True)
+    subprocess.run([tool("java"), "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--release",
+                    "--min-api", "26", "--lib", android, "--output", tmp, *tmp.rglob("*.class")], check=True)
+    subprocess.run([tools / "aapt2", "link", "-o", apk, "-I", android, "--manifest", manifest], check=True)
+    import zipfile
+    with zipfile.ZipFile(apk, "a") as out:
+        out.write(tmp / "classes.dex", "classes.dex")
+
+    app = App(tmp, "--processes", "declared", "--activity", ".SlowApp$Hub", "--control", "auto",
+              "--anr-timeout", "2", apk=apk)
+    assert app.says("first-frame"), app.log()[-1000:]
+    port = int(re.search(r"control port (\d+)", app.log())[1])
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=45) as sock, sock.makefile("rb") as f:
+            def command(line):
+                sock.sendall((line + "\n").encode())
+                return f.readline().decode().strip()
+
+            start = time.monotonic()
+            command("tap 400 900")
+            report("hub survives child startup beyond two seconds",
+                   "Child" in command("activity") and time.monotonic() - start > 2, app.log()[:1200])
+            command("tap 400 900")
+            report("child watchdog catches stalled input", app.says("[:child] [apksim] exit 11", 12), app.log()[:1200])
+            report("hub resumes after child ANR", until(lambda: "Hub" in command("activity"), 10), app.log()[:1200])
+    finally:
+        if app.process.poll() is None:
+            app.quit()
+
+
+def remote_dialog(tmp):
+    from png_pixels import read_png
+    # HereDialog launches two child activities. Back reveals the non-modal one over the parent.
+    app = App(tmp, "--processes", "declared", "--control", "auto", "--activity", ".HereDialog", "--es", "two", "dialogs")
+    if not app.says("first-frame"):
+        report("child dialogs started", False, app.log()[-1200:])
+        return
+    port = int(re.search(r"control port (\d+)", app.log())[1])
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        shot = Path(folder) / "overlay.png"
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
+            for command, expected in (("settle", "settled"), ("back", "ok"), ("settle 10000 200 1000 tree", "settled"),
+                                      ("stack", "WebDialog=resumed; dev.apksim.processes.HereDialog=paused"),
+                                      ("tap 20 30", "ok"), ("wheel 20 30 2", "ok"), ("tap 400 900", "ok"),
+                                      ("permission grant CAMERA", "ok"), (f"shot {shot}", "ok"),
+                                      ("back", "ok"), ("settle", "settled"), ("permission", "CAMERA")):
+                sock.sendall((command + "\n").encode())
+                answer = f.readline().decode().strip()
+                report("overlay " + command.split()[0], expected in answer, answer)
+        if shot.exists():
+            pixel = read_png(shot)[2]
+            report("child dialog over dimmed parent", pixel(400, 900)[:3] == (51, 102, 204)
+                   and pixel(10, 10)[:3] == (41, 41, 41))
+    log = app.log()
+    report("one outside event and both gesture owners", log.count("WebDialog touch ACTION_OUTSIDE") == 1
+           and "HereDialog touch ACTION_UP" in log and "HereDialog wheel 2.0" in log
+           and "WebDialog touch ACTION_UP 1 at 400,900" in log, log[-1400:])
+    app.quit()
+
+
 def screens(tmp):
     for screen, launches in ("Deep", 2), ("DeepBinder", 1), ("DeepWork", 1), ("DeepNotifications", 1):
         for launch in range(launches):
@@ -383,6 +485,9 @@ if __name__ == "__main__":
     (ROOT / "work/tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "work/tmp", prefix="art-processes-") as folder, ExitStack() as cleanup:
         tmp = Path(folder)
+        if sys.argv[1:] == ["watchdog"]:
+            watchdog(tmp)
+            sys.exit(bool(failures))
         if sys.argv[1:] != ["quick"]:
             launcher = tmp / "art"
             launcher.write_text(f'#!/bin/bash\nexec "{ROOT}/apksim" --engine art "$@"\n')
@@ -393,6 +498,7 @@ if __name__ == "__main__":
         no_activity(tmp)
         remote_activity(tmp)
         remote_launcher(tmp)
+        remote_dialog(tmp)
         screens(tmp)
         ends(tmp)
         offline(tmp)

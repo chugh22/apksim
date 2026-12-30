@@ -201,6 +201,7 @@ final class ArtProcesses implements AutoCloseable {
         p.getProperty("locale", "en-US"),
         Integer.parseInt(p.getProperty("nightMode", "1")),
         Float.parseFloat(p.getProperty("fontScale", "1.0")));
+    vm.framework.windows.captureChild = Boolean.parseBoolean(p.getProperty("capture"));
     ArtProcesses ap = new ArtProcesses(vm, told, apkPath, List.of());
     // Connect to hub immediately so early provider/attachBaseContext calls work and hub death halts us.
     ap.hub();
@@ -402,6 +403,8 @@ final class ArtProcesses implements AutoCloseable {
 
   /** Do not reuse a worker while a previous guest's child or callback can still run. */
   void finishGuest() throws IOException {
+    // The last movie frame still needs the children's display lists.
+    vm.framework.windows.flushMovie();
     binders.interruptCallbacks();
     stopAndCheck("finish ART test");
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -462,6 +465,16 @@ final class ArtProcesses implements AutoCloseable {
 
   // ---------------------------------------------------------------- spawning child processes
 
+  // A cold JVM or an activity callback can take longer than the hub's turn budget. Only suspend
+  // the hub's main thread timer for the bounded wait. The child's own watchdog stays armed.
+  private <T> T awaitChild(Future<T> answer, long timeoutMs)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    ArtWatchdog timer = told == null && vm.threads.isMain() && !answer.isDone() ? vm.watchdog : null;
+    if (timer != null) timer.hold();
+    try { return answer.get(timeoutMs, TimeUnit.MILLISECONDS); }
+    finally { if (timer != null) timer.release(); }
+  }
+
   private Obj started(String name, boolean start) {
     if (closed) return null;
     Other o;
@@ -485,7 +498,7 @@ final class ArtProcesses implements AutoCloseable {
       return null;
     }
     try {
-      return other.node.get(START_MS, TimeUnit.MILLISECONDS);
+      return awaitChild(other.node, START_MS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return null;
@@ -511,6 +524,7 @@ final class ArtProcesses implements AutoCloseable {
     p.setProperty("endpoint", binders.endpoint());
     p.setProperty("handle", String.valueOf(binders.export(node())));
     p.setProperty("clockOffset", String.valueOf(vm.clockOffset));
+    p.setProperty("capture", Boolean.toString(vm.movies != null));
     p.setProperty("permissions", String.join(",", vm.framework.context.permissions.granted()));
     p.setProperty("timezone", TimeZone.getDefault().getID());
     p.setProperty("animScale", Float.toString(vm.framework.animScale));
@@ -828,7 +842,7 @@ final class ArtProcesses implements AutoCloseable {
           try (Parcels reply = call(n, STOP, data)) { return reply.readInt() != 0; }
         }
       });
-      return f.get(START_MS, TimeUnit.MILLISECONDS);
+      return awaitChild(f, START_MS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return false;
@@ -1512,8 +1526,8 @@ final class ArtProcesses implements AutoCloseable {
   // Each launch gets a new id, preserved across recreation and never reused after process death.
   private int nextScreen;
   int creatingScreen;
-  private static final Set<String> UI = Set.of("back", "backgesture", "key", "tap", "tap-text", "touch",
-      "hover", "wheel", "swipe", "drag", "pinch", "type", "type64", "keyboard", "ui", "nodes", "insets",
+  private static final Set<String> UI = Set.of("back", "backgesture", "key", "tap-text",
+      "hover", "type", "type64", "keyboard", "ui", "nodes", "insets",
       "viewtree", "recreate", "permission", "config", "display", "touchmode", "ambient");
 
   boolean away(Info info) {
@@ -1536,7 +1550,8 @@ final class ArtProcesses implements AutoCloseable {
       s.finish();
       return;
     }
-    screen(s, "launch", s.intent, 0, 0);
+    Object state = exchange(s, "launch", null, s.intent, 0, 0);
+    s.remoteTransparent = "transparent".equals(state);
   }
 
   String control(Screen s, String verb, String line) {
@@ -1553,7 +1568,7 @@ final class ArtProcesses implements AutoCloseable {
   private Object exchange(Screen s, String op, String line, Obj intent, int request, int result) {
     // Serialize with preceding device changes. Do not retain a Parcel beyond the transaction.
     try {
-      Object answer = queue(s.info.process()).submit(() -> {
+      Object answer = awaitChild(queue(s.info.process()).submit(() -> {
         try (Parcels data = request()) {
           data.writeInt(s.processId);
           data.writeString(op);
@@ -1569,7 +1584,7 @@ final class ArtProcesses implements AutoCloseable {
             return readPicture(s.remote, reply);
           }
         }
-      }).get(30, TimeUnit.SECONDS);
+      }), 30_000);
       if (!(answer instanceof ActivityCrash crash)) return answer;
       String message = "process " + s.info.process() + " crashed: " + crash.message();
       Other child;
@@ -1612,9 +1627,22 @@ final class ArtProcesses implements AutoCloseable {
     return image;
   }
 
-  BufferedImage picture(Screen s) {
-    var image = (BufferedImage) exchange(s, "picture", null, null, 0, 0);
-    return image == null ? vm.framework.windows.render() : image;
+  BufferedImage picture(Screen s, boolean movie) {
+    return (BufferedImage) exchange(s, "picture", null, null, movie ? 1 : 0, 0);
+  }
+
+  boolean pointer(Screen s, int action, long down, long at, int[] ids, float[] xs, float[] ys) {
+    StringBuilder points = new StringBuilder().append(down).append(' ').append(at);
+    for (int i = 0; i < ids.length; i++) points.append(' ').append(ids[i]).append(' ').append(xs[i]).append(' ').append(ys[i]);
+    return "hit".equals(exchange(s, "pointer", points.toString(), null, action, ids.length));
+  }
+
+  boolean wheel(Screen s, float x, float y, float h, float v) {
+    return "hit".equals(exchange(s, "wheel", x + " " + y + " " + h + " " + v, null, 0, 0));
+  }
+
+  boolean busy(Screen s, int horizon) {
+    return "busy".equals(exchange(s, "idle", null, null, horizon, 0));
   }
 
   // Only the hub requests frames, serially. Keep each reply below Binder's limit even on a tablet.
@@ -1653,6 +1681,8 @@ final class ArtProcesses implements AutoCloseable {
         creatingScreen = id;
         try { fw.start(new Framework.Start(intent, info, -1, null), null, null, null); }
         finally { creatingScreen = 0; }
+        Screen made = findScreen(id);
+        if (made != null && made.translucent()) return "transparent";
       } else if (s == null) {
         return op.equals("picture") ? null : "error: activity ended";
       } else switch (op) {
@@ -1661,8 +1691,29 @@ final class ArtProcesses implements AutoCloseable {
           return fw.command(line);
         }
         case "picture" -> {
-          fw.tick();
-          return fw.render();
+          if (request == 0) fw.tick();
+          return fw.windows.layer(s, request != 0);
+        }
+        case "idle" -> {
+          return fw.held || fw.dirty || fw.nextSettleDelay() <= request
+              || vm.nativeWebView && dev.apksim.webview.Mac.loading() ? "busy" : "idle";
+        }
+        case "wheel" -> {
+          String[] a = line.split(" ");
+          return fw.windows.wheelTo(s, Float.parseFloat(a[0]), Float.parseFloat(a[1]),
+              Float.parseFloat(a[2]), Float.parseFloat(a[3])) ? "hit" : "miss";
+        }
+        case "pointer" -> {
+          String[] fields = line.split(" ");
+          int[] ids = new int[result];
+          float[] xs = new float[result], ys = new float[result];
+          for (int i = 0; i < result; i++) {
+            ids[i] = Integer.parseInt(fields[2 + i * 3]);
+            xs[i] = Float.parseFloat(fields[3 + i * 3]);
+            ys[i] = Float.parseFloat(fields[4 + i * 3]);
+          }
+          return fw.windows.pointerTo(s, request, Long.parseLong(fields[0]), Long.parseLong(fields[1]), ids, xs, ys)
+              ? "hit" : "miss";
         }
         case "pause" -> fw.pause(s);
         case "stop" -> fw.stop(s);
@@ -1710,10 +1761,11 @@ final class ArtProcesses implements AutoCloseable {
   void event(Screen s, boolean finished) {
     int id = s.processId;
     if (id == 0 || told == null) return;
+    boolean transparent = !finished && s.translucent();
     later(defaultName(), () -> {
       try (Parcels data = request()) {
         data.writeInt(id);
-        data.writeInt(finished ? 1 : 0);
+        data.writeInt(finished ? 1 : transparent ? 2 : 0);
         if (finished) {
           data.writeInt(s.result);
           data.writeInt(s.resultData == null ? 0 : 1);
@@ -2138,7 +2190,7 @@ final class ArtProcesses implements AutoCloseable {
       }));
     }
     for (var e : asked.entrySet()) {
-      try { out.put(shortName(e.getKey()), e.getValue().get(4, TimeUnit.SECONDS)); }
+      try { out.put(shortName(e.getKey()), awaitChild(e.getValue(), 4_000)); }
       catch (Exception ignored) {}
     }
     return out;
@@ -2546,7 +2598,8 @@ final class ArtProcesses implements AutoCloseable {
       }
       case SCREEN_EVENT -> {
         int id = data.readInt();
-        boolean ended = data.readInt() != 0;
+        int state = data.readInt();
+        boolean ended = state == 1;
         int result = ended ? data.readInt() : 0;
         Obj intent = ended && data.readInt() != 0 ? (Obj) data.readPlatform(vm, Intents.TYPE) : null;
         vm.framework.loopers.postMain(() -> {
@@ -2557,7 +2610,10 @@ final class ArtProcesses implements AutoCloseable {
             s.result = result;
             s.resultData = intent;
             s.finish();
-          } else if (s == vm.framework.stack.peek()) vm.framework.dirty = true;
+          } else {
+            s.remoteTransparent = state == 2;
+            vm.framework.dirty = true;
+          }
         });
         reply.writeInt(0);
       }

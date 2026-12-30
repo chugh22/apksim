@@ -47,6 +47,7 @@ public final class Sdk {
   public static <T> T getWearManager(Context context, Class<T> type) {
     if (context == null || !context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WATCH)) return null;
     if (type == AmbientManager.class) return type.cast(AmbientManager.INSTANCE);
+    if (type.getName().equals("com.google.wear.services.tiles.TilesManager")) return context.getSystemService(type);
     return null;
   }
 

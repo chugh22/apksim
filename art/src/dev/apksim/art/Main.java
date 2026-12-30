@@ -56,9 +56,10 @@ public final class Main {
   private final java.util.List<String> dataFiles = new java.util.ArrayList<>(), sdcardFiles = new java.util.ArrayList<>();
   private int adbPort = -1;
   private String exitTag = "";
+  private final java.util.Set<Path> faces = new java.util.HashSet<>();
   private final java.util.List<Path> plugins = new java.util.ArrayList<>();
   private final java.util.Map<String, String> arguments = new java.util.LinkedHashMap<>();
-  private final java.util.Map<String, Boolean> launchFlags = new java.util.HashMap<>();
+  private final java.util.Map<String, Object> launchFlags = new java.util.HashMap<>();
   private String permissions = "ask";
   private String activity, device = "phone", locale = "en-US";
   private int port = -1, timeout, anrTimeout = 5, maxFps = 120;
@@ -171,6 +172,10 @@ public final class Main {
               throw new IllegalArgumentException("ART does not support arbitrary --jvm options");
             }
           }
+          case "--es" -> {
+            if (value.isEmpty() || ++i == args.length) throw new IllegalArgumentException("expected --es KEY STRING");
+            launchFlags.put(value, args[i]);
+          }
           case "--ez" -> {
             if (value.isEmpty() || ++i == args.length ||
                 !(args[i].equalsIgnoreCase("true") || args[i].equalsIgnoreCase("false")))
@@ -220,6 +225,7 @@ public final class Main {
           case "--wifi-signal" -> wifiSignalOpt = Connectivity.Profile.parseSignal(value);
           case "--header" -> ArtDownloader.parseHeader(value, downloadHeaders);
           case "--header-file" -> headerFile = Path.of(value).toAbsolutePath();
+          case "--watchface-apk" -> faces.add(Path.of(value).toAbsolutePath().normalize());
           case "--plugin" -> plugins.add(Path.of(value).toAbsolutePath());
           case "--adb" -> adbPort = value.equals("auto") ? 0 : number(value, 65535);
           case "--instrument" -> {
@@ -479,7 +485,7 @@ public final class Main {
     }
     if (testWorker && pooled) throw new IllegalArgumentException("--test-worker and --pooled cannot be combined");
     if (noActivity && (activity != null || !launchFlags.isEmpty() || shot != null || once || testApk != null))
-      throw new IllegalArgumentException("--no-activity cannot be combined with --activity, --ez, --shot, --exit-after-first-frame or --instrument");
+      throw new IllegalArgumentException("--no-activity cannot be combined with --activity, --ez, --es, --shot, --exit-after-first-frame or --instrument");
     if (noActivity) headless = true;
     if (testApk != null && slots != null)
       throw new IllegalArgumentException("ART test instances use isolated data, without persistent slots");
@@ -872,6 +878,10 @@ public final class Main {
       }
       environment.apply(vm, restarts.restarted());
       if (adbPort >= 0) AdbTests.configure(vm, apk, locale, device, permissions, environment.settings());
+      if (installed != null) {
+        installed.faces.addAll(faces);
+        installed.faces.add(apk.toAbsolutePath().normalize());
+      }
       app.application(manifest.application());
       AppRestarts.check(vm);
       boolean startAtLauncher = app.launcher.enabled() && (noActivity || (!app.profile.watch() && activity == null));

@@ -151,6 +151,15 @@ plugins. On ART, Java plugins can register a single-line control command with
 with `addActivityResultHandler`. Return an `ActivityReply` with a result code and optional Intent,
 or null to let the next handler try. Built-in commands, system screens and the app's own activities
 take precedence. These hooks are local to the default process.
+
+For Wear, a plugin can implement `TileRenderer` and register it with `addTileRenderer`.
+Use `tile show SERVICE [tile|large|small]`, `tile`, `tile refresh`, `tile hide` and `tile remove`.
+A plugin can also register a `WatchFaceRenderer` with `addWatchFaceRenderer`. Supply a separate
+resource APK with `--watchface-apk FACE.apk` before the app APK, then send `watchface show FACE.apk`.
+The app APK itself is already available. Use `watchface` for status and `watchface hide` to return.
+Both renderers support `--no-activity`, `shot` and a click on the full-screen view. The adapter supports
+a small view API (background color, TextView and click listeners). A plugin must interpret the face
+resources itself. Android WallpaperService plugins and arbitrary Android view hierarchies need a fuller runtime.
 Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the
@@ -303,8 +312,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   16 MiB each. `Binder`, `Messenger`, bound and started services, broadcasts, content providers and pending intents
   work inside the app. With `--processes declared`, activities, services, providers and receivers run in the
   processes named by `android:process`. Each starts on demand in a headless JVM and exits with the app.
-  The default process routes input and inspection to the front activity and displays its process's frame.
-  Overlapping windows in separate processes are not composited. A remote `JobService` can pick up work
+  The default process composites visible activities across processes. A non-modal dialog can receive
+  an outside event while the activity below receives the gesture. Settling checks visible children,
+  and instrumentation movies include the child display lists. A remote `JobService` can pick up work
   enqueued while it runs. On retry, unfinished items come
   before new work. Cancellation and replacement stop the previous run. The remote service receives
   its content triggers and deadline status and can request a retry after losing connectivity.
@@ -523,12 +533,12 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   The app's files may take 1 GiB in 100,000 entries. Large ones are kept in temporary files. Host JNI has your account's
   access to the host, on a Mac less what the sandbox denies.
   The control client can write a screenshot to a path on the host. Use a token on a shared machine.
-- Supported launch options include `--activity NAME`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
+- Supported launch options include `--activity NAME`, `--es KEY STRING`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
   `--build FIELD=VALUE`, `--serial VALUE`, `--feature NAME[=false]`, `--setting TABLE:KEY=VALUE`,
   `--max-fps N`, `--processes one|declared`, `--timezone ZONE`, `--clock TIME`, `--anim-scale N`, `--no-activity`, `--broadcast INTENT`,
   `--exit-after-first-frame`, `--control PORT|auto`, `--control-token-file FILE`, `--no-sandbox` and `--timeout SEC`.
   `--no-activity` starts the application headlessly, with adb and control available on request. Commands such as `back`
-  return an error until an activity opens. Omit `--activity`, `--ez`, `--shot`, `--exit-after-first-frame` and
+  return an error until an activity opens. Omit `--activity`, `--es`, `--ez`, `--shot`, `--exit-after-first-frame` and
   `--instrument` in this mode.
   There is no host autofill. For an offline run, leave native code disabled or explicitly select
   `--allow-native --translate-arm64 --no-network`. This combination forces the Java interpreter for guest
@@ -572,7 +582,7 @@ The macOS launcher runs ART and its child processes under `sandbox-exec` by defa
 apply to host JNI libraries and plugins.
 
 - **Reads.** ART can read the JDK, macOS system files, engine options, runtime files and class archive.
-  It can read the APK and files you supply with `--instrument`, `--plugin`, `--network replay`,
+  It can read the APK and files you supply with `--instrument`, `--plugin`, `--watchface-apk`, `--network replay`,
   `--control-token-file` and `APKSIM_ART_FFMPEG`. With `--adb` it can read the Android SDK build tools.
   The rest of the checkout, home folders, mounted volumes and temporary folders are private.
 - **Writes.** Each launch gets its own temporary folder, normally removed on exit. `--data-slots NAME` lets the

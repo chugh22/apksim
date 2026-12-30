@@ -72,6 +72,19 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   private final Map<ComponentName, Entry> entries = new LinkedHashMap<>();
   private final Map<String, Function<String, String>> commands = new HashMap<>();
   private final List<Function<Intent, PluginContext.ActivityReply>> activities = new ArrayList<>();
+  private WearRenderers wear;
+
+  @Override public boolean hasRenderer(boolean tile) {
+    return wear != null && !(tile ? wear.tiles : wear.faces).isEmpty();
+  }
+  @Override public List<ServicePlugins.ActiveTile> activeTiles() { return wear.activeTiles(); }
+  @Override public boolean showTile(String name, int id, boolean widget, int container) {
+    return wear.showTile(name, id, widget, container);
+  }
+  @Override public boolean showFace(Path apk) { return wear.showFace(apk); }
+  @Override public java.awt.image.BufferedImage renderWear(int width, int height) { return wear.render(width, height); }
+  @Override public String wearAction(String verb, String arg) { return wear.action(verb, arg); }
+
   private final Manager manager = new Manager();
 
   @Override public void configure(ServicePlugins host, List<Path> paths) throws IOException {
@@ -121,6 +134,7 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   @Override public void install(String packageName) {
     if (!active.isEmpty()) throw new IllegalStateException("service plugins already installed");
     App application = new App(packageName);
+    wear = new WearRenderers(application);
     for (Spec spec : specs) {
       try {
         Loader loader = spec.lasting ? lasting.computeIfAbsent(spec.id, id -> new Loader(spec.jar)) : new Loader(spec.jar);
@@ -156,6 +170,8 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
 
   @Override public void reset() {
     if (active.isEmpty()) return;
+    wear.action("close", "");
+    wear = null;
     synchronized (clients) {
       previous.clear();
       for (Entry entry : entries.values()) if (entry.lasting) previous.put(entry.name, entry);
@@ -285,7 +301,12 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     }
 
     @Override public void addTileRenderer(TileRenderer renderer) {
-      throw new UnsupportedOperationException("the standalone interpreter shows no tiles, so no plugin can draw them");
+      check();
+      wear.tiles.add(Objects.requireNonNull(renderer));
+    }
+    @Override public void addWatchFaceRenderer(dev.apksim.plugin.WatchFaceRenderer renderer) {
+      check();
+      wear.faces.add(Objects.requireNonNull(renderer));
     }
   }
 
@@ -324,6 +345,16 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     }
     @Override public List<ResolveInfo> queryIntentServices(Intent intent, int flags) {
       List<ResolveInfo> result = new ArrayList<>();
+      if (wear != null && wear.updates(intent) != null) {
+        ResolveInfo match = new ResolveInfo();
+        ServiceInfo info = new ServiceInfo();
+        info.packageName = WearRenderers.SERVICE.getPackageName();
+        info.name = WearRenderers.SERVICE.getClassName();
+        info.applicationInfo = applicationInfo(info.packageName);
+        info.exported = info.enabled = true;
+        match.serviceInfo = info;
+        result.add(match);
+      }
       for (Entry entry : entries.values()) if (entry.matches.test(intent)) {
         ResolveInfo match = new ResolveInfo();
         match.serviceInfo = serviceInfo(entry.name);
@@ -343,7 +374,30 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     App(String pkg) { this.pkg = pkg; }
     @Override public String getPackageName() { return pkg; }
     @Override public PackageManager getPackageManager() { return manager; }
+    @Override public void sendBroadcast(Intent intent) { host.sendBroadcast(request(intent)); }
     @Override public boolean bindService(Intent i, int flags, Executor executor, ServiceConnection client) {
+      ComponentName name = i.getComponent();
+      if (name != null && pkg.equals(name.getPackageName())) {
+        List<Runnable> token;
+        synchronized (clients) { token = clients.computeIfAbsent(client, key -> new ArrayList<>()); }
+        Executor deliver = event -> executor.execute(() -> {
+          synchronized (clients) { if (clients.get(client) != token) return; }
+          event.run();
+        });
+        AutoCloseable connection = host.bindAppService(request(i),
+            b -> deliver.execute(() -> client.onServiceConnected(name, new GuestService(b))),
+            () -> deliver.execute(() -> client.onServiceDisconnected(name)),
+            () -> deliver.execute(() -> client.onNullBinding(name)));
+        synchronized (clients) {
+          if (connection == null) {
+            if (token.isEmpty()) clients.remove(client, token);
+            return false;
+          }
+          if (clients.get(client) == token) token.add(() -> cleanup(connection));
+          else cleanup(connection);
+        }
+        return true;
+      }
       return bindClient(i, Objects.requireNonNull(executor), Objects.requireNonNull(client));
     }
     @Override public void unbindService(ServiceConnection client) {
@@ -359,12 +413,39 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     }
   }
 
+  private record GuestService(ServicePlugins.BinderHandle handle) implements IBinder {
+    @Override public String getInterfaceDescriptor() { return handle.interfaceDescriptor(); }
+    @Override public android.os.IInterface queryLocalInterface(String descriptor) { return null; }
+    @Override public boolean isBinderAlive() { return handle.isAlive(); }
+    @Override public boolean pingBinder() { return handle.isAlive(); }
+    @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+      try { return handle.transactParcel(code, data.peer(), reply == null ? null : reply.peer(), flags); }
+      catch (IOException e) { throw new RemoteException(e.getMessage()); }
+    }
+  }
+
+  private static Request request(Intent data) {
+    ComponentName c = data.getComponent();
+    return new Request(c == null ? null : new Name(c.getPackageName(), c.getClassName()), data.getAction(), data.getPackage(),
+        data.getType(), data.getDataString(), data.getCategories(), data.getFlags(), data.rawExtras());
+  }
+
   private record Call(ComponentName name, Intent intent, Executor executor, ServiceConnection client) {}
   private final Map<ServiceConnection, List<Runnable>> clients = new IdentityHashMap<>();
   private final Map<ComponentName, Entry> previous = new LinkedHashMap<>();
   private final List<Call> waiting = new ArrayList<>(), queued = new ArrayList<>();
 
   private boolean bindClient(Intent intent, Executor executor, ServiceConnection client) {
+    IBinder update = wear == null ? null : wear.updates(intent);
+    if (update != null) {
+      List<Runnable> token;
+      synchronized (clients) { token = clients.computeIfAbsent(client, key -> new ArrayList<>()); }
+      executor.execute(() -> {
+        synchronized (clients) { if (clients.get(client) != token) return; }
+        client.onServiceConnected(WearRenderers.SERVICE, update);
+      });
+      return true;
+    }
     Entry entry;
     synchronized (clients) {
       entry = match(entries, intent);
@@ -449,16 +530,15 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       var result = handler.apply(Intent.fromGuest(request));
       if (result == null) continue;
       Intent data = result.data();
-      ComponentName c = data == null ? null : data.getComponent();
-      return new ServicePlugins.ActivityReply(result.code(), data == null ? null : new Request(
-          c == null ? null : new Name(c.getPackageName(), c.getClassName()), data.getAction(), data.getPackage(),
-          data.getType(), data.getDataString(), data.getCategories(), data.getFlags(), data.rawExtras()));
+      return new ServicePlugins.ActivityReply(result.code(), data == null ? null : request(data));
     }
     return null;
   }
 
   @Override public Binding bind(Request request) {
     Intent intent = Intent.fromGuest(request);
+    IBinder update = wear == null ? null : wear.updates(intent);
+    if (update != null) return new Binding(new Name(WearRenderers.SERVICE.getPackageName(), WearRenderers.SERVICE.getClassName()), new Endpoint(update));
     Entry entry = match(entries, intent);
     if (entry == null) return null;
     Name name = new Name(entry.name.getPackageName(), entry.name.getClassName());

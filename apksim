@@ -283,6 +283,7 @@ Common options (each is listed with its values in the README, "Devices and launc
                                 droidsim: run the app with your own Android CLI's preview simulator instead, for an app
                                 apksim cannot run; Google's tool, not part of apksim (docs/droidsim-engine.md)
   --allow-native                art only: run trusted APK native code (inside the Mac sandbox by default)
+  --es KEY STRING               art only: string extra for the launch intent (repeatable)
   --ez KEY true|false           art only: boolean extra for the launch intent (repeatable)
   --translate-arm64             with --allow-native, force ARM64 interpretation for a multi-ABI APK
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
@@ -311,6 +312,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --skip-library NAME           the app's System.loadLibrary(NAME) throws UnsatisfiedLinkError (repeatable)
   --move-shared-data            macOS: load 4 KB-aligned libraries with data on a code page (experimental)
   --webview offline|on          ART: render local or online pages with the macOS browser adapter
+  --watchface-apk FILE.apk      art only: allow a plugin to read this face with watchface show
   --plugin FILE.jar             load a trusted local service plugin (experimental, repeatable, cold launch)
   --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (getLastLocation(), getCurrentLocation(),
                                 requestLocationUpdates() with a listener or callback; #1011)
@@ -731,7 +733,7 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -ge 1 ]]; then
       [[ ( "$CL" == --engine* || "$CL" == --ez* ) && "$CF" == "$CONF_DIR/defaults.conf" ]] && {
         echo "$CF: $CL: not allowed in the defaults (save it under a name: apksim config set NAME $CL)" >&2; exit 2; }
       case "$CL" in
-        --config*|--no-defaults*|--plugin*|--webview*|--allow-native*|--translate-arm64*) echo "$CF: $CL: not allowed in a saved file" >&2; exit 2 ;;
+        --config*|--no-defaults*|--plugin*|--es|--es[[:space:]]*|--watchface-apk*|--webview*|--allow-native*|--translate-arm64*) echo "$CF: $CL: not allowed in a saved file" >&2; exit 2 ;;
         # --ez KEY VALUE: three words (a key has no spaces).
         --ez|--ez[[:space:]]*)
           read -r CK CV CX <<< "${CL#--ez}"
@@ -743,7 +745,7 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -ge 1 ]]; then
         --*[[:space:]]*)
           CV="${CL#*[[:space:]]}"; CV="${CV#"${CV%%[![:space:]]*}"}"
           # A second word after a flag must not introduce another launcher option.
-          case "$CV" in --engine|--ez|--config|--no-defaults|--plugin|--webview|--allow-native|--translate-arm64) echo "$CF: $CV: not allowed in a saved file" >&2; exit 2 ;; esac
+          case "$CV" in --engine|--ez|--es|--config|--no-defaults|--plugin|--watchface-apk|--webview|--allow-native|--translate-arm64) echo "$CF: $CV: not allowed in a saved file" >&2; exit 2 ;; esac
           CONF_ARGS+=("${CL%%[[:space:]]*}" "$CV") ;;
         --*) CONF_ARGS+=("$CL") ;;
         *) echo "$CF: expected --option [value], got: $CL" >&2; exit 2 ;;
@@ -800,12 +802,15 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --process) EXTRA+=("-Dapksim.process=$2"); shift 2 ;;
     --shot) EXTRA+=("-Dapksim.screenshot=$2"); shift 2 ;;
     # What runs the app: apksim (default), the optional interpreter, or the user's own Android CLI.
+    --es)
+      [[ $# -ge 4 && -n "$2" && "$2" != -* ]] || { echo "--es takes KEY STRING before the APK" >&2; exit 2; }
+      ART_EXTRAS=--es; shift 3 ;;
     --ez)
       # Any case, as the engine reads it (art/src/dev/apksim/art/Main.java).
       case "${3:-}" in [Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]) EZ_OK=1 ;; *) EZ_OK="" ;; esac
       [[ $# -ge 4 && -n "$2" && "$2" != -* && -n "$EZ_OK" ]] || {
         echo "--ez takes KEY true|false before the APK" >&2; exit 2; }
-      ART_EXTRAS=1; shift 3 ;;
+      ART_EXTRAS=--ez; shift 3 ;;
     --webview) ART_WEBVIEW=1; shift 2 ;;
     --allow-native) ART_NATIVE=1; shift ;;
     --translate-arm64) ART_TRANSLATE=1; shift ;;
@@ -988,6 +993,10 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --location)
       [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?,-?[0-9]+(\.[0-9]+)?$ ]] || { echo "--location takes LAT,LNG (51.5007,-0.1246)" >&2; exit 2; }
       EXTRA+=("-Dapksim.location=${2/,/ }"); shift 2 ;;
+    --watchface-apk)
+      [[ -f "$2" && -r "$2" && "$2" == *.apk ]] || { echo "--watchface-apk: expected a readable APK" >&2; exit 2; }
+      ART_EXTRAS=--watchface-apk
+      EXTRA+=("-Dapksim.watchfaceApk=$2"); shift 2 ;;
     --plugin)
       [[ -z "${APKSIM_BEAM_SANDBOX:-}" ]] || { echo "--plugin is for local launches only" >&2; exit 2; }
       [[ -f "$2" && -r "$2" ]] || { echo "--plugin: cannot read $2" >&2; exit 2; }
@@ -1192,7 +1201,7 @@ if [[ -n "$ART_WEBVIEW" && "$ENGINE" != art ]]; then
   echo "--webview requires --engine art" >&2; exit 2
 fi
 if [[ -n "$ART_EXTRAS" && "$ENGINE" != art ]]; then
-  echo "--ez requires --engine art" >&2; exit 2
+  echo "$ART_EXTRAS requires --engine art" >&2; exit 2
 fi
 if [[ -n "$ART_TRANSLATE" && "$ENGINE" != art ]]; then
   echo "--translate-arm64 requires --engine art and --allow-native with a trusted APK" >&2; exit 2

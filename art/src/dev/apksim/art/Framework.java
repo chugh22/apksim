@@ -89,7 +89,7 @@ final class Framework {
   int modeType() { return tv ? 4 : profile.watch() ? 6 : profile.auto() ? 3 : 1; }
   boolean tv, noActivity, snapshot, recordAttributes, realtimeClock;
   String launchDescriptor;
-  java.util.Map<String, Boolean> launchFlags = java.util.Map.of();
+  java.util.Map<String, ?> launchFlags = java.util.Map.of();
   int width = 822, height = 1782;
   volatile boolean dirty;
   boolean ime, soft, logs = true;
@@ -160,14 +160,17 @@ final class Framework {
   }
 
   /** The first activity, by the descriptor of its manifest name, which may be an alias. */
-  void launch(String descriptor, java.util.Map<String, Boolean> flags) {
+  void launch(String descriptor, java.util.Map<String, ?> flags) {
     launchDescriptor = descriptor;
     launchFlags = flags == null ? java.util.Map.of() : java.util.Map.copyOf(flags);
     if (app == null) application(null);
     String name = descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
     ArtManifest.Info info = manifest == null ? null : manifest.component(false, name);
     Obj intent = info != null && name.equals(manifest.launcherName()) ? Intents.launcher(name, context.pkg) : Intents.explicit(context.pkg, name);
-    flags.forEach((key, value) -> vm.call(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", key, bit(value)));
+    launchFlags.forEach((key, value) -> {
+      if (value instanceof Boolean b) vm.call(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", key, bit(b));
+      else vm.call(intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", key, value);
+    });
     start(new Start(intent, info, -1, null), null, null, null);
     tick();
   }
@@ -412,8 +415,7 @@ final class Framework {
 
   BufferedImage render() {
     if (launcher.isShown()) return launcher.render();
-    Screen top = stack.peek();
-    if (top != null && top.remote != null && !top.remoteEnded) return vm.processes.picture(top);
+    if (plugins != null && plugins.showingWear()) return plugins.renderWear(width, height);
     return windows.render();
   }
 
@@ -529,7 +531,7 @@ final class Framework {
       } else if (!pending.isEmpty()) Launches.run(this, pending.remove());
       else if (!closing.isEmpty()) destroy(closing.remove());
       else if (!stack.isEmpty() && stack.element().recreate && !behind.away) recreate(stack.element());
-      else if (!loopers.dispatchNanos(nowNanos(), frames == 0 && dirty)) break;
+      else if (!loopers.dispatchNanos(nowNanos(), frames == 0 && dirty && !stack.isEmpty())) break;
       AppRestarts.check(vm);
     }
     nowNs = nowNanos();
@@ -556,7 +558,7 @@ final class Framework {
         }
       }
       Screen top = stack.peek();
-      if (top != null && top.processId != 0 && top.remote == null && top.resumed) vm.processes.event(top, false);
+      if (top != null && top.processId != 0 && top.remote == null && top.started) vm.processes.event(top, false);
       TestMovies movies = vm.movies;
       if (movies != null) movies.capture(windows);
       if (ArtRecorder.screenOn && vm.recorder != null) vm.recorder.onFrame(this);
@@ -856,6 +858,11 @@ final class Framework {
 
   String command(String line) throws IOException { return commands.command(line); }
 
-  String nodes() { return finished() ? "" : launcher.isShown() ? launcher.nodes() : windows.nodes(); }
+  String nodes() {
+    if (launcher.isShown()) return launcher.nodes();
+    Screen top = stack.peek();
+    if (top != null && top.remote != null && !top.remoteEnded) return vm.processes.control(top, "nodes", "nodes");
+    return finished() ? "" : windows.nodes();
+  }
 
 }
