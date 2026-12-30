@@ -635,8 +635,8 @@ public final class LauncherTest {
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Type 2 187x72"), "small container size");
 
       // Whole-card clickable container + competing inner button + dark text on light background + background reset
-      check(vm.framework.command("tile show .TapCardWidgetService").startsWith("ok "), "show TapCardWidgetService");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 0") && vm.framework.command("nodes").contains("Inner 0"), "TapCardWidget initial");
+      check(vm.framework.command("tile show .NestedCardWidgetService").startsWith("ok "), "show NestedCardWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 0") && vm.framework.command("nodes").contains("Inner 0"), "NestedCardWidget initial");
       BufferedImage lightCard = vm.framework.render();
       int lightBg = lightCard.getRGB(80, 227) & 0xFFFFFF;
       boolean hasDarkText = false;
@@ -649,11 +649,11 @@ public final class LauncherTest {
       }
       Scratch.done(lightCard);
       expect(0xF0F0F0, lightBg);
-      check(hasDarkText, "TapCardWidget dark text pixels must be drawn on light background");
+      check(hasDarkText, "NestedCardWidget dark text pixels must be drawn on light background");
 
       // Tap competing inner button -> must fire inner (Inner 1) and NOT card (Card 0), and reset background to 0x202124
       check(vm.framework.command("tap-text Inner 0").startsWith("tapped "), "tap competing Inner 0");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Inner 1"), "TapCardWidget Inner 1");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Inner 1"), "NestedCardWidget Inner 1");
       check(vm.framework.command("nodes").contains("Card 0"), "tapping Inner must not fire outer Card: " + vm.framework.command("nodes"));
       BufferedImage resetCard = vm.framework.render();
       int resetBg = resetCard.getRGB(80, 227) & 0xFFFFFF;
@@ -662,27 +662,27 @@ public final class LauncherTest {
 
       // Now tap Card 0 -> fires outer card (Card 1) while Inner stays 1
       check(vm.framework.command("tap-text Card 0").startsWith("tapped "), "tap outer Card 0");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "TapCardWidget Card 1");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "NestedCardWidget Card 1");
       check(vm.framework.command("nodes").contains("Inner 1"), "tapping Card must not fire Inner: " + vm.framework.command("nodes"));
 
       // The card's edge, beside both texts, is the card's too
-      String cardNode = vm.framework.command("nodes").lines().filter(l -> l.contains("TapCardWidgetService")).findFirst().orElseThrow();
+      String cardNode = vm.framework.command("nodes").lines().filter(l -> l.contains("NestedCardWidgetService")).findFirst().orElseThrow();
       String[] edge = cardNode.substring(1, cardNode.indexOf(']')).split(",");
       vm.framework.command("tap " + (Integer.parseInt(edge[0]) + 4) + " " + (Integer.parseInt(edge[1]) + Integer.parseInt(edge[3])) / 2);
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 2"), "TapCardWidget Card 2 from the card's edge");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 2"), "NestedCardWidget Card 2 from the card's edge");
       check(vm.framework.command("nodes").contains("Inner 1"), "the card's edge must not fire Inner");
 
       // Two competing nested RemoteBox(clickable A/B) { RemoteText } buttons
-      check(vm.framework.command("tile show .TwoButtonsWidgetService").startsWith("ok "), "show TwoButtonsWidgetService");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 0") && vm.framework.command("nodes").contains("BoxB 0"), "TwoButtonsWidget initial");
+      check(vm.framework.command("tile show .PairedButtonsWidgetService").startsWith("ok "), "show PairedButtonsWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 0") && vm.framework.command("nodes").contains("BoxB 0"), "PairedButtonsWidget initial");
       // The card's empty part belongs to neither button, so that only their two rows take a tap.
       String buttons = vm.framework.command("nodes");
       expect(2, buttons.split(" clickable ", -1).length - 1);
       check(vm.framework.command("tap-text BoxB 0").startsWith("tapped "), "tap BoxB 0");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxB 1"), "TwoButtonsWidget BoxB 1");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxB 1"), "PairedButtonsWidget BoxB 1");
       check(vm.framework.command("nodes").contains("BoxA 0"), "tapping BoxB must not fire BoxA: " + vm.framework.command("nodes"));
       check(vm.framework.command("tap-text BoxA 0").startsWith("tapped "), "tap BoxA 0");
-      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 1"), "TwoButtonsWidget BoxA 1");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 1"), "PairedButtonsWidget BoxA 1");
       check(vm.framework.command("nodes").contains("BoxB 1"), "tapping BoxA must not fire BoxB: " + vm.framework.command("nodes"));
 
       // RefusedWidgetService (DrawTextOnCircle = op 57)
