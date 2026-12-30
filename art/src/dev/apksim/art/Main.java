@@ -64,7 +64,7 @@ public final class Main {
   private int port = -1, timeout, anrTimeout = 5, maxFps = 120;
   private final Vm[] running = new Vm[1];
   private boolean gles = true, moveSharedData;
-  private boolean once, headless, quit, allowNative, translateArm, noNetwork, snapshot, realtimeClock, debug, traceSamples;
+  private boolean once, headless, quit, allowNative, translateArm, noNetwork, snapshot, realtimeClock, debug, traceSamples, launcher;
   private Path traceFile;
   private String preciseWaits;
   private final java.util.Set<String> uiInspect = new java.util.LinkedHashSet<>();
@@ -138,6 +138,7 @@ public final class Main {
       else if (arg.equals("--test-worker")) testWorker = true;
       else if (arg.equals("--pooled")) pooled = true;
       else if (arg.equals("--no-activity")) noActivity = true;
+      else if (arg.equals("--launcher")) launcher = true;
       else if (arg.equals("--no-relaunch-on-exit")) noRelaunch = true;
       else if (arg.equals("--no-defaults")) {
         // Handled by launcher or no-op in standalone ART.
@@ -850,6 +851,7 @@ public final class Main {
       return value == null ? 0 : value.data();
     };
     DisplayControls.device(app, device, environment.deviceKind());
+    if (launcher && !child) app.launcher.enable();
     ArtSkin.of(vm).launch(app, environment.skin(), environment.explicitDevice(), environment.deviceKind());
     try (Database databases = app.database;
          AutoCloseable data = restarts.enter(vm, child ? null : slots, fresh,
@@ -871,7 +873,16 @@ public final class Main {
       if (adbPort >= 0) AdbTests.configure(vm, apk, locale, device, permissions, environment.settings());
       app.application(manifest.application());
       AppRestarts.check(vm);
-      if (!noActivity) app.launch(target, launchFlags);
+      boolean startAtLauncher = app.launcher.enabled() && (noActivity || (!app.profile.watch() && activity == null));
+      if (startAtLauncher) {
+        if (target != null) {
+          app.launchDescriptor = target;
+          app.launchFlags = launchFlags;
+        }
+        app.launcher.startAtHome();
+      } else if (!noActivity) {
+        app.launch(target, launchFlags);
+      }
       AppRestarts.check(vm);
       for (String b : broadcasts) {
         Broadcasts.sendShell(vm, b);
@@ -888,7 +899,7 @@ public final class Main {
            Display window = headless || java.awt.GraphicsEnvironment.isHeadless() ? null :
           new Display(manifest.packageName(), control.requests, winOpts)) {
         activeWindow = window;
-        if (!noActivity) {
+        if (!noActivity || app.launcher.isShown()) {
           // The app can hold its first frame back until it has something to show.
           long hold = System.currentTimeMillis() + 15_000;
           while (app.held && !app.finished() && System.currentTimeMillis() < hold) {
@@ -961,7 +972,7 @@ public final class Main {
           else Thread.sleep(Math.min(Math.max(1L, waitNs / 1_000_000L), 5L)); // the commands behind it wait too
           if (r == null) continue;
           String line = r.line();
-          if (r.window() && app.behind.away) line = "resume"; // a click on the home screen's place
+          if (r.window() && app.behind.away && !app.launcher.isShown()) line = "resume"; // a click on the home screen's place
           boolean checked = line.startsWith("checked ");
           if (checked) line = line.substring(8);
           held = LateTrees.of(vm).holds(vm, line) ? r : null;

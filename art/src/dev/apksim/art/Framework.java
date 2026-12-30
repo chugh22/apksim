@@ -99,9 +99,11 @@ final class Framework {
   final AtomicInteger nextViewId = new AtomicInteger(1);
   volatile boolean modalAttached;
   final Behind behind = new Behind(this);
+  final ArtLauncher launcher;
 
   Framework(Vm vm, String packageName) {
     this.vm = vm;
+    this.launcher = new ArtLauncher(this);
     Views.hosts();
     windows = new Windows(this);
     commands = new Commands(this);
@@ -400,13 +402,15 @@ final class Framework {
     screen.closeWindows();
     if (Camera.enabled(vm)) Camera.of(vm).destroy(screen);
     prompts.finished(screen);
+    if (stack.isEmpty() && launcher.enabled()) launcher.showDefault();
   }
 
   Screen lastStarted;
-  boolean finished() { return !noActivity && stack.isEmpty(); }
+  boolean finished() { return !noActivity && !launcher.enabled() && stack.isEmpty(); }
   int frames() { return frames; }
 
   BufferedImage render() {
+    if (launcher.isShown()) return launcher.render();
     Screen top = stack.peek();
     if (top != null && top.remote != null && !top.remoteEnded) return vm.processes.picture(top);
     return windows.render();
@@ -427,10 +431,11 @@ final class Framework {
 
   long nextDelayNanos() {
     long nowNs = nowNanos();
-    boolean due = dirty && !stack.isEmpty() && frameDue(nowNs);
+    boolean hasSurface = !stack.isEmpty() || launcher.isShown();
+    boolean due = dirty && hasSurface && frameDue(nowNs);
     if (due || modalAttached || !pending.isEmpty() || !closing.isEmpty() || !stack.isEmpty() && !behind.away && stack.element().recreate) return 0;
     long delayNs = Math.min(animators.delayNanos(nowNs), loopers.delayNanos(nowNs));
-    if (dirty && !stack.isEmpty()) delayNs = Math.min(delayNs, Math.max(0, nextFrameNs - nowNs));
+    if (dirty && hasSurface) delayNs = Math.min(delayNs, Math.max(0, nextFrameNs - nowNs));
     if (held) {
       long heldDue = lastFrameNs == Long.MIN_VALUE ? nowNs : lastFrameNs + frameNanos();
       delayNs = Math.min(delayNs, Math.max(0, heldDue - nowNs));
@@ -445,10 +450,11 @@ final class Framework {
 
   long nextSettleDelay() {
     long nowNs = nowNanos();
-    boolean due = dirty && !stack.isEmpty() && frameDue(nowNs);
+    boolean hasSurface = !stack.isEmpty() || launcher.isShown();
+    boolean due = dirty && hasSurface && frameDue(nowNs);
     if (due || modalAttached || !pending.isEmpty() || !closing.isEmpty() || !stack.isEmpty() && !behind.away && stack.element().recreate) return 0;
     long delayNs = Math.min(animators.delayNanos(nowNs), loopers.delayForSettleNanos(nowNs));
-    if (dirty && !stack.isEmpty()) delayNs = Math.min(delayNs, Math.max(0, nextFrameNs - nowNs));
+    if (dirty && hasSurface) delayNs = Math.min(delayNs, Math.max(0, nextFrameNs - nowNs));
     if (held) {
       long heldDue = lastFrameNs == Long.MIN_VALUE ? nowNs : lastFrameNs + frameNanos();
       delayNs = Math.min(delayNs, Math.max(0, heldDue - nowNs));
@@ -458,7 +464,9 @@ final class Framework {
 
   /** Destroys every activity on the stack and starts the launcher (or deep link) fresh. */
   String restartFresh(String url) {
+    launcher.leave();
     behind.away = false;
+    behind.locked = false;
     pending.clear();
     closing.clear();
     while (!stack.isEmpty()) {
@@ -525,7 +533,7 @@ final class Framework {
     }
     nowNs = nowNanos();
     if (!finished()) dirty |= animators.animateNanos(nowNs);
-    if (dirty && !stack.isEmpty() && (drawNow || frameDue(nowNs))) {
+    if (dirty && (!stack.isEmpty() || launcher.isShown()) && (drawNow || frameDue(nowNs))) {
       frames++;
       dirty = false;
       held = false;
@@ -537,7 +545,7 @@ final class Framework {
         ArtTracer.beginSection("apksim", "Host.render");
         ArtTracer.beginSection("apksim", "HwRenderer.draw");
       }
-      try { windows.frame(); }
+      try { if (!launcher.isShown()) windows.frame(); }
       finally {
         inFrame = false;
         if (trace) {
@@ -846,6 +854,6 @@ final class Framework {
 
   String command(String line) throws IOException { return commands.command(line); }
 
-  String nodes() { return finished() ? "" : windows.nodes(); }
+  String nodes() { return finished() ? "" : launcher.isShown() ? launcher.nodes() : windows.nodes(); }
 
 }

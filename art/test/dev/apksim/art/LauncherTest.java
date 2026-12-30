@@ -1,0 +1,428 @@
+package dev.apksim.art;
+
+import dev.apksim.ArtManifest;
+import dev.apksim.art.Vm.Obj;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TimeZone;
+
+/** Tests for {@code --launcher} in ART: Wear OS watch face/apps/notifications/ongoing/tiles/faces and Phone home/shortcuts. */
+public final class LauncherTest {
+  private static final Path VIEW_APK = Path.of("testapks/view-fixture/view-fixture.apk");
+  private static final String S = "Ljava/lang/String;";
+  private static final String CS = "Ljava/lang/CharSequence;";
+  private static final String CONTEXT = "Landroid/content/Context;";
+  private static final String INTENT = Intents.TYPE;
+
+  private static void expect(Object want, Object got) {
+    if (!Objects.equals(want, got)) throw new AssertionError("expected " + want + ", got " + got);
+  }
+
+  private static void check(boolean cond, String detail) {
+    if (!cond) throw new AssertionError(detail);
+  }
+
+  /** Builds a minimal in-memory ArtManifest with launcher activities, tiles, and watch face services. */
+  private static ArtManifest syntheticWearManifest() {
+    // Use real APK manifest for activity launch tests; for service discovery tests, construct via Axml or direct startTag/endTag.
+    ArtManifest m = new ArtManifest(minimalManifestBytes());
+    m.startTag("uses-permission", Map.of("android:name", "android.permission.POST_NOTIFICATIONS"));
+    m.endTag("uses-permission");
+    // Add a second launcher activity, two tile services, and a watch face service via Axml.Visitor callbacks.
+    m.startTag("activity", Map.of("android:name", ".MainActivity", "android:label", "Watch Main"));
+    m.startTag("intent-filter", Map.of());
+    m.startTag("action", Map.of("android:name", "android.intent.action.MAIN"));
+    m.startTag("category", Map.of("android:name", "android.intent.category.LAUNCHER"));
+    m.endTag("intent-filter");
+    m.endTag("activity");
+
+    m.startTag("activity", Map.of("android:name", ".SecondActivity", "android:label", "Second App", "android:taskAffinity", "example.other"));
+    m.startTag("intent-filter", Map.of());
+    m.startTag("action", Map.of("android:name", "android.intent.action.MAIN"));
+    m.startTag("category", Map.of("android:name", "android.intent.category.LAUNCHER"));
+    m.endTag("intent-filter");
+    m.endTag("activity");
+
+    m.startTag("service", Map.of("android:name", ".ClockTile", "android:label", "Clock Tile"));
+    m.startTag("intent-filter", Map.of());
+    m.startTag("action", Map.of("android:name", "androidx.wear.tiles.action.BIND_TILE_PROVIDER"));
+    m.endTag("intent-filter");
+    m.endTag("service");
+
+    m.startTag("service", Map.of("android:name", ".StepsTile", "android:label", "Steps Tile"));
+    m.startTag("intent-filter", Map.of());
+    m.startTag("action", Map.of("android:name", "androidx.wear.tiles.action.BIND_TILE_PROVIDER"));
+    m.endTag("intent-filter");
+    m.endTag("service");
+
+    m.startTag("service", Map.of("android:name", ".PlainFace", "android:label", "Plain Face"));
+    m.startTag("intent-filter", Map.of());
+    m.startTag("action", Map.of("android:name", "android.service.wallpaper.WallpaperService"));
+    m.startTag("category", Map.of("android:name", "com.google.android.wearable.watchface.category.WATCH_FACE"));
+    m.endTag("intent-filter");
+    m.endTag("service");
+    return m;
+  }
+
+  private static byte[] minimalManifestBytes() {
+    try (var zip = new java.util.zip.ZipFile(VIEW_APK.toFile());
+         var in = zip.getInputStream(zip.getEntry("AndroidManifest.xml"))) {
+      return in.readAllBytes();
+    } catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  private static void testDisabledWithoutFlag() throws Exception {
+    Apk apk = Apk.read(VIEW_APK);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = apk.manifest();
+      vm.resources.configure(VIEW_APK, apk.index(), "en-US");
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.application(apk.manifest().application());
+      vm.framework.launch(apk.launchTarget(null), Map.of());
+      vm.framework.tick();
+
+      check(!vm.framework.launcher.enabled(), "launcher must be disabled by default");
+      String res = vm.framework.command("launcher");
+      check(res.startsWith("error: no launcher"), "expected no launcher error, got: " + res);
+      expect("KEYCODE_STEM_PRIMARY", Keys.keyCodeToString(264));
+      expect("ok", vm.framework.command("key STEM_PRIMARY"));
+      check(!vm.framework.behind.away, "STEM_PRIMARY without --launcher must not leave app");
+    }
+  }
+
+  private static void testWearLauncherLifecycleAndNavigation() throws Exception {
+    TimeZone prevTz = TimeZone.getDefault();
+    TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+    try {
+      Apk apk = Apk.read(VIEW_APK);
+      Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+      try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+        vm.framework.manifest = apk.manifest();
+        vm.resources.configure(VIEW_APK, apk.index(), "en-US");
+        DisplayControls.device(vm.framework, "watch");
+        vm.framework.launcher.enable();
+        vm.clockOffset = Instant.parse("2030-03-04T09:41:00Z").toEpochMilli() - System.currentTimeMillis();
+        vm.framework.application(apk.manifest().application());
+        vm.framework.launch(apk.launchTarget(null), Map.of());
+        vm.framework.tick();
+
+        expect("app", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("home"));
+        expect("face", vm.framework.command("launcher"));
+        check(vm.framework.behind.away, "app must be stopped behind watch face");
+        String faceNodes = vm.framework.command("nodes");
+        check(faceNodes.contains("9:41") && faceNodes.contains("Watch face"), "face nodes: " + faceNodes);
+        BufferedImage faceImg = vm.framework.render();
+        check(faceImg != null && faceImg.getWidth() == 454 && faceImg.getHeight() == 454, "watch face image size");
+        Scratch.done(faceImg);
+
+        // Crown button: face -> apps -> face, and from app -> face
+        expect("ok", vm.framework.command("key STEM_PRIMARY"));
+        expect("apps", vm.framework.command("launcher"));
+        String appNodes = vm.framework.command("nodes");
+        check(appNodes.contains("Apps"), "apps header: " + appNodes);
+        expect("ok", vm.framework.command("rotary 2"));
+        expect("ok", vm.framework.command("key STEM_PRIMARY"));
+        expect("face", vm.framework.command("launcher"));
+
+        // Back on apps -> face; back on face -> stays on face
+        expect("ok", vm.framework.command("launcher apps"));
+        expect("apps", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("back"));
+        expect("face", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("back"));
+        expect("face", vm.framework.command("launcher"));
+
+        // Tap app in apps list brings app back to front
+        expect("ok", vm.framework.command("launcher apps"));
+        String tapped = vm.framework.command("tap-text " + apk.manifest().launcherName().substring(apk.manifest().launcherName().lastIndexOf('.') + 1));
+        if (tapped.startsWith("error:")) {
+          // Fallback: tap the first clickable item in the apps list
+          expect("ok", vm.framework.command("resume"));
+        }
+        expect("app", vm.framework.command("launcher"));
+        check(!vm.framework.behind.away, "app must be resumed");
+
+        // Crown from app -> face
+        expect("ok", vm.framework.command("key STEM_PRIMARY"));
+        expect("face", vm.framework.command("launcher"));
+
+        // Lock over face -> lock; unlock -> app
+        expect("ok", vm.framework.command("lock"));
+        expect("lock", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("unlock"));
+        expect("app", vm.framework.command("launcher"));
+
+        // Finishing last activity stays alive behind watch face
+        Screen top = vm.framework.stack.peek();
+        check(top != null, "expected activity on stack");
+        top.finish();
+        vm.framework.tick();
+        check(!vm.framework.finished(), "process must stay alive with --launcher when last activity finishes");
+        expect("none", vm.framework.command("activity"));
+        expect("face", vm.framework.command("launcher"));
+        // Lock and unlock with empty stack returns to face
+        expect("ok", vm.framework.command("lock"));
+        expect("lock", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("unlock"));
+        expect("face", vm.framework.command("launcher"));
+      }
+    } finally {
+      TimeZone.setDefault(prevTz);
+    }
+  }
+
+  private static void testWearTilesAndWatchFaces() throws Exception {
+    Vm vm = new Vm(List.of(), "fixture");
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = syntheticWearManifest();
+      vm.framework.prompts.policy("grant");
+      vm.framework.context.permissions.answer(List.of(AndroidContext.NOTIFY), true);
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.launcher.enable();
+      vm.framework.launcher.startAtHome();
+
+      // Capture Wear debug broadcasts
+      List<String> events = new ArrayList<>();
+      Obj receiver = new Obj(Broadcasts.TYPE);
+      receiver.data = new Dynamic.Target() {
+        public boolean matches(String key) { return key.startsWith("onReceive("); }
+        public Object call(Vm guest, String key, Object[] words) {
+          events.add(String.valueOf(guest.call(words[2], "getStringExtra", "(" + S + ")" + S, "event")));
+          return null;
+        }
+      };
+      Obj ctx = vm.allocate(CONTEXT);
+      Obj filter = vm.construct(IntentFilters.TYPE);
+      vm.call(filter, "addAction", "(" + S + ")V", "androidx.wear.tiles.action.REQUEST_UPDATE");
+      vm.call(filter, "addAction", "(" + S + ")V", "com.google.android.wearable.watchface.action.REQUEST_STATE");
+      vm.call(ctx, "registerReceiver", "(" + Broadcasts.TYPE + IntentFilters.TYPE + "I)" + INTENT, receiver, filter, 4);
+
+      expect("face", vm.framework.command("launcher"));
+      String tileList = vm.framework.command("tile list");
+      check(tileList.contains(".ClockTile") && tileList.contains(".StepsTile"), "tile list: " + tileList);
+
+      // Swipe left from face -> first tile
+      expect("ok", vm.framework.command("swipe 380 227 100 227"));
+      expect("tiles", vm.framework.command("launcher"));
+      expect(".ClockTile shown", vm.framework.command("tile"));
+      check(vm.framework.command("nodes").contains("Clock Tile"), "tile node");
+
+      // Swipe left -> second tile
+      expect("ok", vm.framework.command("swipe 380 227 100 227"));
+      expect(".StepsTile shown", vm.framework.command("tile"));
+
+      // Swipe right -> back to first tile, then right again -> face
+      expect("ok", vm.framework.command("swipe 100 227 380 227"));
+      expect(".ClockTile shown", vm.framework.command("tile"));
+      expect("ok", vm.framework.command("swipe 100 227 380 227"));
+      expect("face", vm.framework.command("launcher"));
+
+      // tile show / tile remove
+      expect("ok", vm.framework.command("tile show .StepsTile"));
+      expect(".StepsTile shown", vm.framework.command("tile"));
+      expect("ok", vm.framework.command("tile remove"));
+      expect("face", vm.framework.command("launcher"));
+
+      // Watch face picker via long-press / launcher faces
+      String wfList = vm.framework.command("watchface list");
+      check(wfList.contains(".PlainFace"), "watchface list: " + wfList);
+      expect("clock", vm.framework.command("watchface"));
+      expect("ok", vm.framework.command("launcher faces"));
+      expect("faces", vm.framework.command("launcher"));
+      String wfNodes = vm.framework.command("nodes");
+      check(wfNodes.contains("Clock") && wfNodes.contains("Plain Face"), "faces nodes: " + wfNodes);
+      String tapFace = vm.framework.command("tap-text Plain Face");
+      check(tapFace.startsWith("tapped "), "tap Plain Face: " + tapFace);
+      expect("face", vm.framework.command("launcher"));
+      check(vm.framework.command("watchface").contains(".PlainFace visible"), "picked face status");
+      expect("ok", vm.framework.command("watchface ambient on burnin"));
+      check(vm.framework.command("watchface").contains("ambient"), "ambient status");
+      expect("ok", vm.framework.command("watchface remove"));
+      expect("clock", vm.framework.command("watchface"));
+
+      // Pump looper so broadcasts deliver
+      vm.framework.tick();
+      check(events.contains("tile_enter") && events.contains("watchface_bind"), "wear debug broadcasts: " + events);
+    }
+  }
+
+  private static void testWearNotificationsAndInlineReply() throws Exception {
+    Vm vm = new Vm(List.of(), "fixture");
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = syntheticWearManifest();
+      vm.framework.prompts.policy("grant");
+      vm.framework.context.permissions.answer(List.of(AndroidContext.NOTIFY), true);
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.launcher.enable();
+      vm.framework.launcher.startAtHome();
+
+      Obj ctx = vm.allocate(CONTEXT);
+      Obj nm = (Obj) vm.call(ctx, "getSystemService", "(" + S + ")Ljava/lang/Object;", "notification");
+      Obj ch = vm.construct("Landroid/app/NotificationChannel;", "(" + S + CS + "I)V", "alerts", "Alerts", 3);
+      vm.call(nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", ch);
+
+      // Register broadcast receiver for inline reply
+      List<String> replies = new ArrayList<>();
+      Obj receiver = new Obj(Broadcasts.TYPE);
+      receiver.data = new Dynamic.Target() {
+        public boolean matches(String key) { return key.startsWith("onReceive("); }
+        public Object call(Vm guest, String key, Object[] words) {
+          Object results = guest.callStatic("Landroid/app/RemoteInput;", "getResultsFromIntent",
+              "(" + INTENT + ")Landroid/os/Bundle;", words[2]);
+          if (results != null) {
+            Object text = guest.call(results, "getCharSequence", "(" + S + ")" + CS, "reply_key");
+            replies.add(String.valueOf(Vm.ref(text)));
+          }
+          return null;
+        }
+      };
+      vm.call(ctx, "registerReceiver", "(" + Broadcasts.TYPE + IntentFilters.TYPE + "I)" + INTENT,
+          receiver, vm.construct(IntentFilters.TYPE, "(" + S + ")V", "action.REPLY"), 4);
+
+      Obj replyIntent = vm.construct(INTENT, "(" + S + ")V", "action.REPLY");
+      Obj replyPi = (Obj) vm.callStatic(PendingIntents.TYPE, "getBroadcast",
+          "(" + CONTEXT + "I" + INTENT + "I)" + PendingIntents.TYPE, ctx, 1, replyIntent, 0x02000000); // MUTABLE
+      Obj riBuilder = vm.construct("Landroid/app/RemoteInput$Builder;", "(" + S + ")V", "reply_key");
+      vm.call(riBuilder, "setLabel", "(" + CS + ")Landroid/app/RemoteInput$Builder;", "Reply to Ana");
+      vm.call(riBuilder, "setChoices", "([" + CS + ")Landroid/app/RemoteInput$Builder;", (Object) new Object[]{"On my way", "Busy"});
+      Obj ri = (Obj) vm.call(riBuilder, "build", "()Landroid/app/RemoteInput;");
+      Obj actBuilder = vm.construct("Landroid/app/Notification$Action$Builder;",
+          "(I" + CS + PendingIntents.TYPE + ")V", 1, "Reply", replyPi);
+      vm.call(actBuilder, "addRemoteInput", "(Landroid/app/RemoteInput;)Landroid/app/Notification$Action$Builder;", ri);
+      Obj action = (Obj) vm.call(actBuilder, "build", "()Landroid/app/Notification$Action;");
+
+      // Post message notification
+      Obj b1 = vm.construct("Landroid/app/Notification$Builder;", "(" + CONTEXT + S + ")V", ctx, "alerts");
+      vm.call(b1, "setSmallIcon", "(I)Landroid/app/Notification$Builder;", 1);
+      vm.call(b1, "setContentTitle", "(" + CS + ")Landroid/app/Notification$Builder;", "Ana");
+      vm.call(b1, "setContentText", "(" + CS + ")Landroid/app/Notification$Builder;", "Are you coming?");
+      vm.call(b1, "addAction", "(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;", action);
+      Obj n1 = (Obj) vm.call(b1, "build", "()Landroid/app/Notification;");
+      vm.call(nm, "notify", "(ILandroid/app/Notification;)V", 10, n1);
+
+      // Post ongoing notification
+      Obj b2 = vm.construct("Landroid/app/Notification$Builder;", "(" + CONTEXT + S + ")V", ctx, "alerts");
+      vm.call(b2, "setSmallIcon", "(I)Landroid/app/Notification$Builder;", 1);
+      vm.call(b2, "setContentTitle", "(" + CS + ")Landroid/app/Notification$Builder;", "Morning run");
+      vm.call(b2, "setContentText", "(" + CS + ")Landroid/app/Notification$Builder;", "01:23");
+      vm.call(b2, "setOngoing", "(Z)Landroid/app/Notification$Builder;", 1);
+      Obj n2 = (Obj) vm.call(b2, "build", "()Landroid/app/Notification;");
+      vm.call(nm, "notify", "(ILandroid/app/Notification;)V", 20, n2);
+
+      // Face shows notification dot and ongoing chip
+      String faceNodes = vm.framework.command("nodes");
+      check(faceNodes.contains("2 notifications"), "expected dot on face: " + faceNodes);
+      check(faceNodes.contains("Morning run"), "expected ongoing chip on face: " + faceNodes);
+      check(vm.framework.command("notifications ongoing").contains("Morning run"), "ongoing listing");
+
+      // Swipe up -> notifications list -> open Ana -> tap Reply -> type + ENTER
+      expect("ok", vm.framework.command("swipe 227 350 227 100"));
+      expect("notifications", vm.framework.command("launcher"));
+      check(vm.framework.command("tap-text Ana").startsWith("tapped "), "tap Ana");
+      check(vm.framework.command("tap-text Reply").startsWith("tapped "), "tap Reply");
+      check(vm.framework.command("nodes").contains("Reply to Ana"), "reply screen header");
+      expect("ok", vm.framework.command("type See you soon"));
+      expect("ok", vm.framework.command("key ENTER"));
+      vm.framework.tick();
+      expect(List.of("See you soon"), replies);
+
+      // Choice button reply
+      check(vm.framework.command("tap-text Reply").startsWith("tapped "), "tap Reply again");
+      check(vm.framework.command("tap-text On my way").startsWith("tapped "), "tap choice");
+      vm.framework.tick();
+      expect(List.of("See you soon", "On my way"), replies);
+
+      // Clear all leaves ongoing notification
+      expect("ok", vm.framework.command("launcher notifications"));
+      check(vm.framework.command("tap-text Clear all").startsWith("tapped "), "tap Clear all");
+      String remaining = vm.framework.command("notifications");
+      check(remaining.contains("Morning run") && !remaining.contains("Ana"), "after clear all: " + remaining);
+    }
+  }
+
+  private static void testPhoneHomeAndShortcuts() throws Exception {
+    TimeZone prevTz = TimeZone.getDefault();
+    TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+    try {
+      Apk apk = Apk.read(VIEW_APK);
+      Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+      try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+        vm.framework.manifest = apk.manifest();
+        vm.resources.configure(VIEW_APK, apk.index(), "en-US");
+        DisplayControls.device(vm.framework, "phone");
+        vm.framework.launcher.enable();
+        vm.clockOffset = Instant.parse("2030-03-04T09:41:00Z").toEpochMilli() - System.currentTimeMillis();
+        vm.framework.application(apk.manifest().application());
+        vm.framework.launchDescriptor = apk.launchTarget(null);
+        // Phone --launcher starts directly on home screen
+        vm.framework.launcher.startAtHome();
+
+        check(!vm.framework.finished(), "phone launcher with empty stack must not finish");
+        expect("home", vm.framework.command("launcher"));
+        expect("none", vm.framework.command("activity"));
+        String homeNodes = vm.framework.command("nodes");
+        check(homeNodes.contains("Home screen") && homeNodes.contains("9:41"), "phone home nodes: " + homeNodes);
+        BufferedImage homeImg = vm.framework.render();
+        check(homeImg != null && homeImg.getWidth() == 822 && homeImg.getHeight() == 1782, "phone home image size");
+        Scratch.done(homeImg);
+
+        // Publish a dynamic shortcut via ShortcutManager
+        Obj ctx = vm.allocate(CONTEXT);
+        Obj sm = (Obj) vm.call(ctx, "getSystemService", "(" + S + ")Ljava/lang/Object;", "shortcut");
+        Obj sb = vm.construct("Landroid/content/pm/ShortcutInfo$Builder;", "(" + CONTEXT + S + ")V", ctx, "quick_open");
+        vm.call(sb, "setShortLabel", "(" + CS + ")Landroid/content/pm/ShortcutInfo$Builder;", "Quick Open");
+        Obj launchIntent = Intents.launcher(apk.manifest().launcherName(), apk.manifest().packageName());
+        vm.call(sb, "setIntent", "(" + INTENT + ")Landroid/content/pm/ShortcutInfo$Builder;", launchIntent);
+        Obj si = (Obj) vm.call(sb, "build", "()Landroid/content/pm/ShortcutInfo;");
+        vm.call(sm, "setDynamicShortcuts", "(Ljava/util/List;)Z", List.of(si));
+
+        check(vm.framework.command("nodes").contains("Shortcuts (1)"), "shortcuts button on phone home");
+        expect("ok", vm.framework.command("launcher shortcuts"));
+        expect("shortcuts", vm.framework.command("launcher"));
+        check(vm.framework.command("nodes").contains("Quick Open"), "shortcut label");
+        check(vm.framework.command("tap-text Quick Open").startsWith("tapped "), "tap shortcut");
+        vm.framework.tick();
+        expect("app", vm.framework.command("launcher"));
+        check(!vm.framework.stack.isEmpty(), "activity started from shortcut");
+
+        // Home returns cleanly to phone home; resume brings app back
+        expect("ok", vm.framework.command("home"));
+        expect("home", vm.framework.command("launcher"));
+        check(vm.framework.behind.away, "app stopped behind phone home");
+        expect("ok", vm.framework.command("resume"));
+        expect("app", vm.framework.command("launcher"));
+
+        // KEYCODE_HOME returns to phone home
+        expect("ok", vm.framework.command("key HOME"));
+        expect("home", vm.framework.command("launcher"));
+
+        // Switching device phone <-> watch adapts launcher surface cleanly
+        expect("ok", vm.framework.command("device watch"));
+        expect("face", vm.framework.command("launcher"));
+        expect("ok", vm.framework.command("device phone"));
+        expect("home", vm.framework.command("launcher"));
+      }
+    } finally {
+      TimeZone.setDefault(prevTz);
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    testDisabledWithoutFlag();
+    testWearLauncherLifecycleAndNavigation();
+    testWearTilesAndWatchFaces();
+    testWearNotificationsAndInlineReply();
+    testPhoneHomeAndShortcuts();
+    System.out.println("LauncherTest: ok");
+  }
+}

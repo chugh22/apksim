@@ -78,6 +78,11 @@ final class Commands {
   }
   private void press(int code, int held) {
     if (ArtRecorder.inputOn && vm.recorder != null) vm.recorder.recordKey(code, held, fw.input.isPasswordInput());
+    if (held == 0 && fw.launcher.handleSystemKey(code)) return;
+    if (fw.launcher.isShown()) {
+      fw.launcher.key(code);
+      return;
+    }
     if (code == 4) {
       back();
       return;
@@ -248,10 +253,11 @@ final class Commands {
     int space = line.indexOf(' ');
     String verb = space < 0 ? line : line.substring(0, space);
     String arg = space < 0 ? "" : line.substring(space + 1);
-    if (s == null) switch (verb) {
-      case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "swipe", "drag", "pinch",
+    if (s == null && !fw.launcher.isShown()) switch (verb) {
+      case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "rotary", "swipe", "drag", "pinch",
            "type", "type64", "keyboard", "ui", "nodes", "insets", "viewtree", "shot", "redraw", "recreate",
-           "home", "resume", "lock", "unlock", "process-death" -> { return "error: no activity"; }
+           "process-death" -> { return "error: no activity"; }
+      case "home", "resume", "lock", "unlock" -> { if (!fw.launcher.enabled()) return "error: no activity"; }
     }
     if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
     if (s != null && s.remote != null && !s.remoteEnded) {
@@ -272,9 +278,34 @@ final class Commands {
     }
     switch (verb) {
       case "home" -> fw.behind.leave(true);
-      case "resume" -> fw.behind.back();
+      case "resume" -> {
+        if (fw.stack.isEmpty() && fw.launcher.enabled()) return "error: no activity";
+        fw.behind.back();
+      }
       case "lock" -> fw.behind.lock();
       case "unlock" -> fw.behind.back();
+      case "launcher" -> { return fw.launcher.launcherCommand(arg); }
+      case "notifications" -> { return fw.launcher.notificationsCommand(arg); }
+      case "tile" -> { return fw.launcher.tileCommand(arg); }
+      case "watchface" -> { return fw.launcher.watchfaceCommand(arg); }
+      case "rotary" -> {
+        float delta;
+        try { delta = Float.parseFloat(arg.trim()); }
+        catch (NumberFormatException e) { return "error: usage: rotary DELTA"; }
+        if (fw.launcher.isShown()) {
+          fw.launcher.rotary(delta);
+        } else {
+          Win win = fw.windows.top();
+          if (win != null) {
+            Motion m = Motion.make(vm, 8, fw.now(), fw.now(), fw.width / 2f - win.x, fw.height / 2f - win.y);
+            m.source = 0x400000; // SOURCE_ROTARY_ENCODER
+            m.scrollY = -delta;
+            m.rawX = win.x;
+            m.rawY = win.y;
+            win.root.vGeneric(m);
+          }
+        }
+      }
       case "process-death" -> { // every activity is made again from its saved state, and nothing it retained is kept
         boolean away = fw.behind.away;
         fw.behind.leave(true);
@@ -291,6 +322,7 @@ final class Commands {
         if (arg.isEmpty()) return TimeZone.getDefault().getID();
         if (!java.util.Set.of(TimeZone.getAvailableIDs()).contains(arg.trim())) return "error: no time zone " + arg.trim();
         TimeZone.setDefault(TimeZone.getTimeZone(arg.trim()));
+        if (fw.launcher.isShown()) fw.dirty = true;
         if (vm.processes != null) vm.processes.deviceChanged("timezone", arg, "ok");
         return "ok";
       }
@@ -309,6 +341,7 @@ final class Commands {
         try {
           long targetMs = java.time.Instant.parse(arg.trim()).toEpochMilli();
           vm.clockOffset = targetMs - System.currentTimeMillis();
+          if (fw.launcher.isShown()) fw.dirty = true;
         } catch (Exception e) {
           return "error: usage: clock ISO-8601";
         }
@@ -477,6 +510,10 @@ final class Commands {
             return "error: expected base64 UTF-8 text";
           }
         }
+        if (fw.launcher.isShown()) {
+          if (fw.launcher.type(arg)) break;
+          return "error: no focused text field";
+        }
         if (fw.input.type(arg)) {
           if (ArtRecorder.inputOn && vm.recorder != null) {
             vm.recorder.recordType(arg, fw.input.isPasswordInput(), false);
@@ -496,32 +533,40 @@ final class Commands {
         int[] n = numbers(arg, 4, 5);
         if (n == null) return "error: usage: " + verb + " X Y X2 Y2 [MS]";
         if (n.length == 5 && n[4] < 0) return "error: negative duration";
-        move(new float[][]{{n[0], n[1]}}, new float[][]{{n[2], n[3]}}, n.length == 5 ? n[4] : 300);
+        if (fw.launcher.isShown()) fw.launcher.swipe(n[0], n[1], n[2], n[3], n.length == 5 ? n[4] : 300);
+        else move(new float[][]{{n[0], n[1]}}, new float[][]{{n[2], n[3]}}, n.length == 5 ? n[4] : 300);
       }
       case "wheel" -> {
         int[] n = numbers(arg, 3, 4);
         if (n == null) return "error: usage: wheel X Y DY [DX]";
-        fw.windows.wheel(n[0], n[1], n.length == 4 ? n[3] : 0, n[2]);
+        if (fw.launcher.isShown()) fw.launcher.rotary(-n[2]);
+        else fw.windows.wheel(n[0], n[1], n.length == 4 ? n[3] : 0, n[2]);
       }
       case "hover" -> { // the mouse, with no button down
         int[] n = numbers(arg, 2, 2);
         if (n == null) return "error: usage: hover X Y";
         fw.windows.hover(n[0], n[1]);
       }
-      case "touch" -> { return touch(arg.trim().split("\\s+")); }
+      case "touch" -> { return fw.launcher.isShown() ? fw.launcher.touch(arg.trim().split("\\s+")) : touch(arg.trim().split("\\s+")); }
       case "tap" -> {
         int[] n = numbers(arg, 2, 2);
         if (n == null) return "error: usage: tap X Y";
-        tap(n[0], n[1]);
+        if (fw.launcher.isShown()) fw.launcher.tap(n[0], n[1]);
+        else tap(n[0], n[1]);
       }
       case "tap-text" -> {
         if (arg.isBlank()) return "error: usage: tap-text TEXT";
-        int[] at = fw.windows.match(arg);
+        int[] at = fw.launcher.isShown() ? fw.launcher.match(arg) : fw.windows.match(arg);
         if (at == null) return "error: not found: " + arg;
-        tap(at[0], at[1]);
+        if (fw.launcher.isShown()) fw.launcher.tap(at[0], at[1]);
+        else tap(at[0], at[1]);
         return "tapped " + at[0] + "," + at[1];
       }
-      case "back" -> { back(); if (!fw.finished()) fw.tick(); }
+      case "back" -> {
+        if (fw.launcher.isShown()) fw.launcher.back();
+        else back();
+        if (!fw.finished()) fw.tick();
+      }
       case "backgesture" -> { return gesture.command(arg); }
       case "recreate" -> fw.recreateStack();
       case "key" -> { return key(arg); }
