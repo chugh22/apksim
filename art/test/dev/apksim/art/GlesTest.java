@@ -106,7 +106,7 @@ public final class GlesTest {
     gl("glViewport", 0, 0, W, H);
     gl("glClearColor", .2f, .4f, .6f, 1f);
     gl("glClearDepthf", 1f);
-    gl("glClear", 0x4500);
+    if (!name.equals("corners")) gl("glClear", 0x4500); // a new surface is transparent black without it
     switch (name) {
       case "clear" -> {
         gl("glEnable", 0xc11);
@@ -114,6 +114,14 @@ public final class GlesTest {
         gl("glColorMask", 1, 0, 1, 1);
         gl("glClearColor", 1f, 1f, 0f, .5f);
         gl("glClear", 0x4000);
+      }
+      case "corners" -> {
+        gl("glEnable", 0xc11);
+        for (int i = 0; i < 4; i++) {
+          gl("glScissor", i % 2 * W / 2, i / 2 * H / 2, W / 2, H / 2);
+          gl("glClearColor", i == 0 ? 1f : 0f, i == 1 ? 1f : 0f, i == 2 ? 1f : 0f, 1f);
+          gl("glClear", 0x4000);
+        }
       }
       case "triangle", "indices", "blend", "stencil", "cull" -> {
         int p = program(FLAT, COLOR);
@@ -188,7 +196,17 @@ public final class GlesTest {
   private static int[] scene(Gpu.Renderer r, String name) {
     GlesTest t = new GlesTest(r);
     check(t.gpu() == (r != Gpu.Renderer.SOFTWARE), "renderer of the context");
-    try { return t.scene(name); } finally { t.close(); }
+    try {
+      int[] p = t.scene(name);
+      if (t.gpu()) { // what a swap would show has the top row first, as ARGB
+        SoftwareEgl.Surface s = (SoftwareEgl.Surface) ((Vm.Obj) t.surface).data;
+        check(t.egl.currentContext().gpu.read(s), "read");
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+          check(s.pixels[(H - 1 - y) * W + x] == Integer.rotateRight(p[y * W + x], 8), name + ": the swap's pixel at " + x + "," + y
+              + " " + Integer.toHexString(s.pixels[(H - 1 - y) * W + x]) + " for " + Integer.toHexString(p[y * W + x]));
+      }
+      return p;
+    } finally { t.close(); }
   }
 
   private static void compare(String name) {
@@ -197,6 +215,7 @@ public final class GlesTest {
     for (int i = 0; i < soft.length; i++) for (int s = 0; s < 32; s += 8)
       if (Math.abs((soft[i] >>> s & 255) - (hard[i] >>> s & 255)) > 2) { off++; break; }
     System.out.printf("%-10s %d of %d pixels differ%n", name, off, soft.length);
+    if (off > 60) for (int[] p : new int[][]{soft, hard}) for (int y : new int[]{H - 3, 3}) System.out.println("  " + Integer.toHexString(p[y * W + 3]) + " " + Integer.toHexString(p[y * W + W - 3]));
     check(off <= 60, name + ": " + off + " pixels differ"); // edges
     check(Arrays.stream(hard).distinct().count() > 1, name + " is empty");
   }
@@ -406,7 +425,7 @@ public final class GlesTest {
       System.out.println("GlesTest skipped (no ANGLE libraries)");
       return;
     }
-    for (String s : new String[]{"clear", "triangle", "indices", "blend", "stencil", "cull", "texture", "interleaved", "depth"}) compare(s);
+    for (String s : new String[]{"clear", "corners", "triangle", "indices", "blend", "stencil", "cull", "texture", "interleaved", "depth"}) compare(s);
     GlesTest t = new GlesTest(Gpu.Renderer.AUTO);
     t.more();
     t.close();

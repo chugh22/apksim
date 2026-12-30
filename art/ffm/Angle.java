@@ -33,11 +33,26 @@ final class Angle extends Gles {
   private static final ReentrantLock LOCK = new ReentrantLock();
   private static final Linker LINKER = Linker.nativeLinker();
 
-  private record Fn(String name, char result, String[] args, MethodHandle call) {}
+  /** One function. The JDK makes code for its handle, which takes milliseconds: at the first call. All of them took a second. */
+  private final class Fn {
+    final String name;
+    final char result;
+    final String[] args;
+    private MethodHandle call;
+    Fn(String name, char result, String[] args) { this.name = name; this.result = result; this.args = args; }
+    MethodHandle call() {
+      if (call == null) {
+        StringBuilder types = new StringBuilder();
+        for (String s : args) types.append(s.length() == 1 && "ifblLy".contains(s) ? s.charAt(0) : 'l');
+        call = handle(gles, name, result, types.toString());
+      }
+      return call;
+    }
+  }
   private final Map<String, Fn> fns = new HashMap<>();
   private final SymbolLookup egl, gles;
   private final MethodHandle makeCurrent, createContext, createPbuffer, destroyContext, destroySurface, getError;
-  private final long display, config;
+  private final long display, config, cleaner;
   private final String name;
   private final Fn getInteger, bindTexture, activeTexture, bindBuffer, fnError, flush;
 
@@ -67,9 +82,7 @@ final class Angle extends Gles {
     for (String line : table()) {
       String[] f = line.split(" ");
       String[] args = Arrays.copyOfRange(f, 2, f.length);
-      StringBuilder types = new StringBuilder();
-      for (String s : args) types.append(s.length() == 1 && "ifblLy".contains(s) ? s.charAt(0) : 'l');
-      if (gles.find(f[0]).isPresent()) fns.put(f[0], new Fn(f[0], f[1].charAt(0), args, handle(gles, f[0], f[1].charAt(0), types.toString())));
+      if (gles.find(f[0]).isPresent()) fns.put(f[0], new Fn(f[0], f[1].charAt(0), args));
     }
     getInteger = fns.get("glGetIntegerv");
     bindTexture = fns.get("glBindTexture");
@@ -77,6 +90,7 @@ final class Angle extends Gles {
     bindBuffer = fns.get("glBindBuffer");
     fnError = fns.get("glGetError");
     flush = fns.get("glFlush");
+    try (Arena a = Arena.ofConfined()) { cleaner = invoke(createContext, display, config, 0, ints(a, 0x3098, 3, 0x3038)); }
     // Ask a context what draws: a renderer on the processor is not what this class is for.
     Ctx c = create(0);
     if (c == null) throw new IOException("ANGLE refused a context: " + error());
@@ -124,7 +138,7 @@ final class Angle extends Gles {
     catch (RuntimeException | Error e) { throw e; }
     catch (Throwable e) { throw new IllegalStateException(e); }
   }
-  private static long invoke(Fn f, long... v) { return invoke(f.call, v); }
+  private static long invoke(Fn f, long... v) { return invoke(f.call(), v); }
 
   private String error() { return "0x" + Long.toHexString(invoke(getError)); }
 
@@ -321,6 +335,9 @@ final class Angle extends Gles {
       p.height = h;
       s.gpu = p;
     }
+    // This ANGLE makes the images of a pbuffer at the first draw to all of it. Until then the surface is empty to it, and a clear or a
+    // draw with a scissor does nothing. So each is cleared once, by a context whose state no application has.
+    if (invoke(makeCurrent, display, ((Pbuffer) s.gpu).handle, ((Pbuffer) s.gpu).handle, cleaner) != 0) invoke(fns.get("glClear"), 0x4500);
     if (was != null) invoke(destroySurface, display, was.handle);
     return true;
   }
@@ -401,18 +418,26 @@ final class Angle extends Gles {
       LOCK.lock();
       try {
         Object was = draw.gpu, wasRead = read.gpu;
-        if (!pbuffer(draw) || !pbuffer(read)) return false;
+        if (!pbuffer(draw) || !pbuffer(read)) return back();
         if (BOUND.get() == this && this.draw == draw && this.read == read && was == draw.gpu && wasRead == read.gpu) return true;
-        if (invoke(makeCurrent, display, ((Pbuffer) draw.gpu).handle, ((Pbuffer) read.gpu).handle, handle) == 0) return false;
+        if (invoke(makeCurrent, display, ((Pbuffer) draw.gpu).handle, ((Pbuffer) read.gpu).handle, handle) == 0) return back();
         this.draw = draw;
         this.read = read;
         BOUND.set(this);
-        if (!used) { // this ANGLE leaves both empty with a pbuffer
+        if (!used) {
           used = true;
           for (String box : new String[]{"glViewport", "glScissor"}) invoke(fns.get(box), 0, 0, draw.width, draw.height);
         }
         return true;
       } finally { LOCK.unlock(); }
+    }
+
+    /** What was current stays so when a bind fails. */
+    private boolean back() {
+      Ctx c = BOUND.get();
+      if (c == null) invoke(makeCurrent, display, 0, 0, 0);
+      else invoke(makeCurrent, display, ((Pbuffer) c.draw.gpu).handle, ((Pbuffer) c.read.gpu).handle, c.handle);
+      return false;
     }
 
     @Override void unbind() {
