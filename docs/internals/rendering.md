@@ -9,7 +9,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 `Angle` can draw into an ANGLE Metal pbuffer and read it back on swap. `gles.txt` describes
 function arguments for Java and translated ARM64 callers. The launcher grants the sandbox
 read access to the two selected libraries. An explicit library directory skips warm handoff.
-`GlesTest` compares eight scenes with software when ANGLE is available. Run it with the
+`GlesTest` compares nine scenes, including two attributes sharing a buffer at different offsets, with software when ANGLE is available. Run it with the
 argument `open` in a fresh JVM to check fallback without loading ANGLE. The `renderer` command
 reads a published status string while ANGLE initializes. Waiting for its initialization lock on
 the app thread tripped the five-second watchdog in a packaged GL frame fixture.

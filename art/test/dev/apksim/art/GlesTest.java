@@ -143,7 +143,7 @@ public final class GlesTest {
           if (name.equals("cull")) gl("glDrawElements", 4, 3, 0x1401, ByteBuffer.allocateDirect(3).put(new byte[]{0, 4, 3}).flip());
         }
       }
-      case "texture", "depth" -> {
+      case "texture", "interleaved", "depth" -> {
         int p = program(PLACED, PICTURE);
         int[] ids = new int[2];
         gl("glGenTextures", 1, ids, 0);
@@ -155,12 +155,20 @@ public final class GlesTest {
         gl("glGenBuffers", 1, ids, 1);
         gl("glBindBuffer", 0x8892, ids[1]);
         float z = .5f;
-        gl("glBufferData", 0x8892, 80, floats(-.7f, -.7f, z, 0, 0, .7f, -.7f, z, 1, 0, -.7f, .7f, z, 0, 1, .7f, .7f, z, 1, 1), 0x88e4);
+        FloatBuffer vertices = floats(-.7f, -.7f, z, 0, 0, .7f, -.7f, z, 1, 0, -.7f, .7f, z, 0, 1, .7f, .7f, z, 1, 1);
+        gl("glBufferData", 0x8892, 80, vertices, 0x88e4);
         int at = (int) gl("glGetAttribLocation", p, "at"), uv = (int) gl("glGetAttribLocation", p, "uv");
         gl("glEnableVertexAttribArray", at);
         gl("glEnableVertexAttribArray", uv);
-        gl("glVertexAttribPointer", at, 3, 0x1406, 0, 20, 0);
-        gl("glVertexAttribPointer", uv, 2, 0x1406, 0, 20, 12);
+        if (name.equals("interleaved")) {
+          gl("glBindBuffer", 0x8892, 0);
+          gl("glVertexAttribPointer", at, 3, 0x1406, 0, 20, vertices.position(0));
+          gl("glVertexAttribPointer", uv, 2, 0x1406, 0, 20, vertices.position(3));
+          vertices.position(vertices.limit());
+        } else {
+          gl("glVertexAttribPointer", at, 3, 0x1406, 0, 20, 0);
+          gl("glVertexAttribPointer", uv, 2, 0x1406, 0, 20, 12);
+        }
         gl("glUniform1i", gl("glGetUniformLocation", p, "tex"), 0);
         if (name.equals("depth")) {
           gl("glEnable", 0xb71);
@@ -232,6 +240,10 @@ public final class GlesTest {
     gl("glGetUniformIndices", p, new String[]{"Colors.c"}, index, 0);
     int block = (int) gl("glGetUniformBlockIndex", p, "Colors");
     check(gl("glGetActiveUniformBlockName", p, block).equals("Colors"), "block name");
+    ByteBuffer blockName = ByteBuffer.allocateDirect(16).position(2);
+    var length = java.nio.IntBuffer.allocate(1);
+    gl("glGetActiveUniformBlockName", p, block, length, blockName);
+    check(length.get(0) == 6 && blockName.get(2) == 'C' && blockName.get(7) == 's' && blockName.get(8) == 0, "block name buffers");
     gl("glGetActiveUniformBlockiv", p, block, 0x8a40, size, 0);
     check(size[0] == 32, "block size " + size[0]);
     check("at".equals(gl("glGetActiveAttrib", p, 0, size, 0, type, 0)) || type[0] != 0, "attribute");
@@ -389,8 +401,12 @@ public final class GlesTest {
       check(status.get(2, java.util.concurrent.TimeUnit.SECONDS).contains("gles="), "renderer while initializing");
     }
     if (args.length > 0) { lost(args[0]); System.out.println("GlesTest OK (software after " + args[0] + ")"); return; }
-    if (Gles.library() == null) { System.out.println("GlesTest OK (no ANGLE libraries here: OpenGL ES on the GPU was not checked)"); return; }
-    for (String s : new String[]{"clear", "triangle", "indices", "blend", "stencil", "cull", "texture", "depth"}) compare(s);
+    if (Gles.library() == null) {
+      check(!Boolean.getBoolean("gles.required"), "ANGLE libraries required for this Metal run");
+      System.out.println("GlesTest skipped (no ANGLE libraries)");
+      return;
+    }
+    for (String s : new String[]{"clear", "triangle", "indices", "blend", "stencil", "cull", "texture", "interleaved", "depth"}) compare(s);
     GlesTest t = new GlesTest(Gpu.Renderer.AUTO);
     t.more();
     t.close();

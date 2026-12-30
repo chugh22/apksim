@@ -68,7 +68,7 @@ abstract class Gles {
   private static Gles opened; // also after a failure: what it made still has to be freed
   static synchronized Gles opened() { return opened; }
 
-  /** No GPU for the contexts from here on. Those that exist report EGL_CONTEXT_LOST at their next swap. */
+  /** New contexts use software. Existing contexts keep their backend until their own swap fails. */
   static synchronized void failed(String reason) {
     if (found == null) return;
     System.err.println("[apksim] art: OpenGL ES on the GPU failed, new contexts are in software: " + reason);

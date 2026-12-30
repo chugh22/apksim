@@ -79,7 +79,21 @@ def test_jar(tmp):
     tests.append("LooperTest")
     tests += ["FramePacingTest", "GpuTest"]
     if angle:
-        tests.append("GlesTest")
+        # Match the launcher's library search and keep the software GraphicsTest as well.
+        metal = os.environ.get("APKSIM_TEST_ART_METAL")
+        if metal != "0":
+            opts = ["-Dapksim.gles.dir=" + os.environ.get("APKSIM_GLES_DIR", ""),
+                    f"-Dapksim.runtime={ROOT / 'work/runtime'}",
+                    f"-Dapksim.gles.installed={Path.home() / '.apksim-versions/gles'}",
+                    "-Dapksim.gles.sdk=" + (os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT", ""))]
+            if metal == "1":
+                opts.append("-Dgles.required=true")
+            for test in ("GlesTest", "GraphicsTest"):
+                subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.renderer=METAL",
+                                *opts, "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test],
+                               check=True, timeout=90)
+        else:
+            print("No Metal device, testing software GLES fallback only")
         subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art.GlesTest", "open"], check=True, timeout=90)
     tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "LauncherTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
