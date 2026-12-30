@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 import dev.apksim.art.ServicePlugins;
 import dev.apksim.plugin.TileRenderer;
@@ -44,7 +45,8 @@ final class WearRenderers {
     return added.put(new Instance(next.service(), next.id()), container) == null;
   }
 
-  private final Context context;
+  final Context context;
+  private final ServicePlugins host;
   private volatile Request request;
   private TileRenderer.Tile tile;
   private WatchFaceRenderer.Face face;
@@ -79,7 +81,7 @@ final class WearRenderers {
   private boolean entered;
   private String error;
 
-  WearRenderers(Context context) { this.context = context; }
+  WearRenderers(Context context, ServicePlugins host) { this.context = context; this.host = host; }
 
   private record Request(Context context, ComponentName service, int id, boolean widget, int container)
       implements TileRenderer.Request {}
@@ -143,7 +145,26 @@ final class WearRenderers {
     } catch (Throwable t) { fail(t); return true; }
   }
 
-  private void fail(Throwable t) {
+  boolean wallpaper(WatchFaceRenderer.Face opened) {
+    close(false);
+    face = opened;
+    view = opened.view();
+    return true;
+  }
+
+  private static void labels(View v, java.util.StringJoiner out) {
+    if (v.getVisibility() != View.VISIBLE) return;
+    if (v instanceof TextView label) out.add(label.getText());
+    if (v instanceof ViewGroup group)
+      for (int i = 0; i < group.getChildCount(); i++) labels(group.getChildAt(i), out);
+  }
+
+  private void layout(int width, int height) {
+    view.measure(View.MeasureSpec.EXACTLY | width, View.MeasureSpec.EXACTLY | height);
+    view.layout(0, 0, width, height);
+  }
+
+  void fail(Throwable t) {
     close(false);
     error = "error: " + t.toString().replace('\n', ' ').replace('\r', ' ');
     TextView label = new TextView(context);
@@ -174,10 +195,11 @@ final class WearRenderers {
   BufferedImage render(int width, int height) {
     if (view == null) return null;
     var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE);
-    Canvas canvas = new Canvas(image);
-    canvas.drawColor(0xff000000);
-    try { view.draw(canvas); }
-    catch (Throwable t) { fail(t); view.draw(canvas); }
+    try (Canvas canvas = new Canvas(image)) {
+      canvas.drawColor(0xff000000);
+      try { layout(width, height); view.draw(canvas); }
+      catch (Throwable t) { fail(t); layout(width, height); view.draw(canvas); }
+    }
     return image;
   }
 
@@ -186,13 +208,26 @@ final class WearRenderers {
     try {
       switch (verb) {
         case "close", "remove" -> close(verb.equals("remove"));
+        case "opened" -> {
+          if (error != null) return error;
+          return face instanceof WallpaperView wallpaper ? "ok " + wallpaper.packageName : "ok";
+        }
         case "status" -> {
           if (error != null) return error;
           String status = tile == null ? face.status() : request.service().getShortClassName() + " " + tile.status();
           return status.replace('\n', ' ').replace('\r', ' ');
         }
-        case "text" -> { return view instanceof TextView text ? text.getText().toString() : ""; }
-        case "tap" -> view.performClick();
+        case "text" -> {
+          var text = new java.util.StringJoiner(" ");
+          labels(view, text);
+          return text.toString();
+        }
+        case "tap" -> {
+          String[] coords = arg.trim().split("\\s+");
+          if (coords.length != 2) return "error: usage: tap X Y";
+          layout(host.viewWidth(), host.viewHeight());
+          view.clickAt((int) Float.parseFloat(coords[0]), (int) Float.parseFloat(coords[1]));
+        }
         case "ambient" -> { if (face != null) face.ambient(arg.equals("on") || arg.equals("true")); }
         case "refresh" -> { if (tile != null) tile.refresh(); else if (face != null) face.refresh(); }
         case "enter" -> { if (tile != null) { entered = true; tile.enter(); } }

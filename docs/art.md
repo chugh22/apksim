@@ -164,9 +164,13 @@ Use `tile show SERVICE [tile|large|small]`, `tile`, `tile refresh`, `tile hide` 
 A plugin can also register a `WatchFaceRenderer` with `addWatchFaceRenderer`. Supply a separate
 resource APK with `--watchface-apk FACE.apk` before the app APK, then send `watchface show FACE.apk`.
 The app APK itself is already available. Use `watchface` for status and `watchface hide` to return.
-Both renderers support `--no-activity`, `shot` and a click on the full-screen view. The adapter supports
-a small view API (background color, TextView and click listeners). A plugin must interpret the face
-resources itself. Android WallpaperService plugins and arbitrary Android view hierarchies need a fuller runtime.
+Both renderers support `--no-activity`, `shot` and taps on nested views. The adapter measures and
+clips children of FrameLayout, LinearLayout and custom ViewGroups, including TextView labels and click listeners.
+If no renderer accepts a face, ART looks for a plugin's bound WallpaperService with the Wear
+runtime category. For a separate AndroidX runtime, also pass `--watchface-apk RUNTIME.apk` and
+make that file read-only. The plugin supplies its path to PathClassLoader. This supports the
+fixture's synchronous CanvasRenderer2 factories and ambient drawing. It does not implement a
+general DEX class loader for plugins, suspended factories or the AndroidX control service.
 Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the

@@ -274,6 +274,31 @@ public final class ServicePlugins implements AutoCloseable {
   private String surface;
   private String selected;
 
+  private Path facePath(String path) {
+    Path file = Path.of(path).toAbsolutePath().normalize();
+    if (!faces.contains(file)) throw new SecurityException("supply the APK with --watchface-apk");
+    return file;
+  }
+
+  public String archivePackage(String path) throws IOException {
+    return Apk.manifest(new ApkIndex(facePath(path))).packageName();
+  }
+
+  public String formatPackage(Path path) throws IOException {
+    ArtManifest manifest = Apk.manifest(new ApkIndex(facePath(path.toString())));
+    if (manifest.appInfo() == null || !manifest.appInfo().properties().containsKey("com.google.wear.watchface.format.version"))
+      throw new IllegalArgumentException(manifest.packageName().equals(vm.framework.context.pkg)
+          ? "that is the app itself, which is not in the Watch Face Format" : "not in the Watch Face Format");
+    return manifest.packageName();
+  }
+
+  public PluginWallpaper.Runtime wallpaperRuntime(String path) throws IOException {
+    return new PluginWallpaper.Runtime(facePath(path));
+  }
+
+  public int viewWidth() { return vm.framework.width; }
+  public int viewHeight() { return vm.framework.height; }
+
   boolean showingWear() { return surface != null; }
 
   String wearCommand(String verb, String arg) {
@@ -319,7 +344,7 @@ public final class ServicePlugins implements AutoCloseable {
           selected = null;
         }
         surface = verb;
-        return "ok";
+        return tile ? "ok" : adapter.wearAction("opened", "");
       }
       if (!verb.equals(surface)) return surface == null && arg.isEmpty() ? "no " + verb : null;
       if (arg.isEmpty() || arg.equals("status")) return wearAction("status", "");

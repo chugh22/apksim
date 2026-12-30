@@ -6,6 +6,12 @@ import java.util.concurrent.Executor;
 
 public abstract class Context {
   public static final int BIND_AUTO_CREATE = 1;
+  public ClassLoader getClassLoader() { return ClassLoader.getPlatformClassLoader(); }
+  public android.content.pm.ApplicationInfo getApplicationInfo() {
+    var info = new android.content.pm.ApplicationInfo();
+    info.packageName = getPackageName();
+    return info;
+  }
   public abstract String getPackageName();
   public abstract PackageManager getPackageManager();
   public Context getApplicationContext() { return this; }

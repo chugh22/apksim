@@ -75,13 +75,33 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   private WearRenderers wear;
 
   @Override public boolean hasRenderer(boolean tile) {
-    return wear != null && !(tile ? wear.tiles : wear.faces).isEmpty();
+    return wear != null && (tile ? !wear.tiles.isEmpty() : !wear.faces.isEmpty() || wallpaper() != null);
+  }
+
+  private static Intent wallpaperIntent() {
+    return new Intent(android.service.wallpaper.WallpaperService.SERVICE_INTERFACE)
+        .addCategory("com.google.android.wearable.watchface.category.RUNTIME_WATCH_FACE_SERVICE");
+  }
+
+  private Entry wallpaper() {
+    Entry entry = match(entries, wallpaperIntent());
+    return entry != null && entry.handler != null && (entry.permission == null || host.checkPermission(entry.permission))
+        ? entry : null;
   }
   @Override public List<ServicePlugins.ActiveTile> activeTiles() { return wear.activeTiles(); }
   @Override public boolean showTile(String name, int id, boolean widget, int container) {
     return wear.showTile(name, id, widget, container);
   }
-  @Override public boolean showFace(Path apk) { return wear.showFace(apk); }
+  @Override public boolean showFace(Path apk) {
+    if (wear.showFace(apk)) return true;
+    Entry entry = wallpaper();
+    if (entry == null) return false;
+    try {
+      String pkg = host.formatPackage(apk);
+      IBinder binder = entry.handler.onBind(wallpaperIntent().setComponent(entry.name).setPackage(entry.name.getPackageName()));
+      return wear.wallpaper(new WallpaperView(wear.context, binder, apk, pkg, host.viewWidth(), host.viewHeight()));
+    } catch (Throwable t) { wear.fail(t); return true; }
+  }
   @Override public java.awt.image.BufferedImage renderWear(int width, int height) { return wear.render(width, height); }
   @Override public String wearAction(String verb, String arg) { return wear.action(verb, arg); }
 
@@ -125,7 +145,7 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
       boolean android = name.startsWith("android.") && !name.startsWith("android.support.")
           && !name.startsWith("android.arch.") && !name.startsWith("android.databinding.");
-      if (SHARED_JSON.contains(name) || android || name.startsWith("dev.apksim.plugin."))
+      if (SHARED_JSON.contains(name) || android || name.equals("dalvik.system.PathClassLoader") || name.startsWith("dev.apksim.plugin."))
         return ApksimPlugin.class.getClassLoader().loadClass(name);
       return super.loadClass(name, resolve);
     }
@@ -134,7 +154,7 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   @Override public void install(String packageName) {
     if (!active.isEmpty()) throw new IllegalStateException("service plugins already installed");
     App application = new App(packageName);
-    wear = new WearRenderers(application);
+    wear = new WearRenderers(application, host);
     for (Spec spec : specs) {
       try {
         Loader loader = spec.lasting ? lasting.computeIfAbsent(spec.id, id -> new Loader(spec.jar)) : new Loader(spec.jar);
@@ -333,6 +353,15 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   }
 
   private final class Manager extends PackageManager {
+    @Override public PackageInfo getPackageArchiveInfo(String path, int flags) {
+      try {
+        var info = new PackageInfo();
+        info.packageName = host.archivePackage(path);
+        info.applicationInfo = applicationInfo(info.packageName);
+        info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = path;
+        return info;
+      } catch (IOException e) { return null; }
+    }
     @Override public PackageInfo getPackageInfo(String pkg, int flags) throws NameNotFoundException {
       PackageInfo info = packages.get(pkg);
       if (info == null) throw new NameNotFoundException(pkg);

@@ -161,7 +161,14 @@ Not done: a renderer in the app's other processes. A plugin's code shares the JD
 On ART, `WearRenderers` keeps the active tile or face in the plugin adapter. The renderer can bind its
 own app's explicit service, with the guest's original Parcel storage. A widget update endpoint survives
 closing the view until another one replaces it. Tile ids and registrations are scoped to the guest.
-The adapter paints a full-screen View or TextView, dispatches clicks and reports renderer failures in the
+The adapter measures and lays out the view tree, clips drawing and dispatches taps front to back. It reports failures in the
 status and on screen. The optional `WatchFaceRenderer` reads bounded entries under `res/` during open.
 Only the launched APK and files explicitly supplied with `--watchface-apk` are selectable by direct control.
-The format fixture reads the scene background. The adapter does not run an Android WallpaperService.
+A bound WallpaperService can supply the surface when the registered renderers decline. WallpaperView
+keeps the posted frame between draws and delivers surface, visibility and touch events. The separate
+format runtime fixture uses PathClassLoader to instantiate a WatchFaceRuntimeService. The adapter
+checks the DEX superclass chain and delays construction until the resource package is known. PluginWallpaper
+then runs the service and its AndroidX CanvasRenderer2 in a new network-disabled Vm, with the selected
+face's resources. Closing the surface releases shared assets, threads and databases. Only a read-only
+runtime APK on the launch list is accepted. AndroidX control Binder transactions, asynchronous creation
+and complication layers are outside this path.
