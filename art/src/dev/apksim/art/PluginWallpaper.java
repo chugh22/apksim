@@ -105,10 +105,10 @@ public final class PluginWallpaper implements AutoCloseable {
         vm.callField(MODE, ambient ? "AMBIENT" : "INTERACTIVE", MODE), Set.of(vm.callField(LAYER, "BASE", LAYER)));
     vm.call(renderer, "setRenderParameters$watchface_release", "(" + PARAMS + ")V", params);
     BufferedImage image = Scratch.image(width, height);
-    try (var canvas = GuestCanvas.window(GuestCanvas.graphics(image), width, height)) {
+    GuestCanvas.window(image, canvas -> {
       vm.call(renderer, "render", "(Landroid/graphics/Canvas;Landroid/graphics/Rect;Ljava/time/ZonedDateTime;"
           + W + "Renderer$SharedAssets;)V", canvas.peer, Rects.make(vm, 0, 0, width, height), ZonedDateTime.now(), assets);
-    }
+    });
     return image;
   }
 

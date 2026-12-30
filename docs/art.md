@@ -237,10 +237,15 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   bundles, activity results and lifecycle callbacks. Dialogs can stack and restore basic view state
   on recreation. Touch listeners can receive taps, drags and two-finger pinches. Gesture controls
   deliver a short event sequence without replaying every intermediate position.
-- `android.graphics` draws in software through Java2D: layers, clips, every `PorterDuff` and `BlendMode`, path
+- On Apple Silicon, `--renderer auto` starts the window canvas in software. When live frames
+  repeatedly take too long to draw, it prepares Metal in the background. Use `--renderer metal`
+  to request GPU drawing immediately or `--renderer software` for the reference renderer.
+  The `renderer` control reports the active canvas and AGSL backends. A Metal failure falls back
+  to software. This switch does not select a GLES implementation.
+- The Java2D renderer handles layers, clips, every `PorterDuff` and `BlendMode`, path
   operations and effects, all bitmap configurations, gradients, bitmap and composed shaders, color filters, blurs,
   shadows, `RenderNode`, `RenderEffect` and `Picture`. PNG, JPEG, GIF and WebP decode, and WebP is written without
-  loss whatever quality is asked. `RuntimeShader` compiles the AGSL language to JVM code that runs on all processor
+  loss whatever quality is asked. In software, `RuntimeShader` compiles the AGSL language to JVM code that runs on all processor
   cores. A costly shader over the whole screen (several layers of noise) takes about a tenth of a second a frame. Every XML drawable is supported, including ripples, adaptive icons and animated vectors.
 - Text has a phone's metrics: whole-pixel advances, kerning, ligatures and other font features, weighed line
   breaks, justification, right-to-left text, spans and joined emoji. The engine brings its own Roboto, Noto Serif,
