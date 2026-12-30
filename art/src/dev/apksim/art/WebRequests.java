@@ -98,16 +98,12 @@ final class WebRequests {
             try {
               failed = answerFile(v, key, uri, scheme, path, range);
             } catch (FileNotFoundException | SecurityException e) {
-              if (first) throw e;
-              if (!v.asks()) v.leaves(url);
-              if (!answerInterceptedFile(v, key, url, range, main, true)) throw e;
+              if (first || !answerInterceptedFile(v, key, url, range, main, false)) throw e;
               failed = 0;
             } catch (Vm.Thrown t) {
               Throwable cause = t.getCause();
               if (cause instanceof FileNotFoundException || cause instanceof SecurityException) {
-                if (first) throw (Exception) cause;
-                if (!v.asks()) v.leaves(url);
-                if (!answerInterceptedFile(v, key, url, range, main, true)) throw (Exception) cause;
+                if (first || !answerInterceptedFile(v, key, url, range, main, false)) throw (Exception) cause;
                 failed = 0;
               } else throw t;
             }

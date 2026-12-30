@@ -550,9 +550,9 @@ public final class WebViewTest {
     String base = "https://example.test/", history = "https://history.test/";
     web.loadDataWithBaseURL(base, "<title>one</title>", "text/html", null, history);
     settle();
-    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + base, "onPageCommitVisible " + base,
+    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + history, "onPageCommitVisible " + base,
         "onPageFinished " + base).toString(), heard.toString());
-    web.reload(); // PR #1614: reloading a text marks isReload=true as on a phone.
+    web.reload(); // As in SimWebView, a text load is never a fetched URL.
     settle();
     String path = vm.storage.tempDir() + "/offline.html";
     String file = "file://" + path;
@@ -572,7 +572,7 @@ public final class WebViewTest {
     web.goForward();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 1, 0, 1, 1, 0, 0]", reloads.toString());
+    expect("[0, 0, 0, 1, 1, 0, 0]", reloads.toString());
     Obj saved = vm.construct("Landroid/os/Bundle;");
     web.saveState(saved);
     web.loadDataWithBaseURL(file, "<title>text</title>", "text/html", null, file);
@@ -585,7 +585,7 @@ public final class WebViewTest {
     web.reload();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1]", reloads.toString());
+    expect("[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1]", reloads.toString());
     web.setWebViewClient(null);
   }
 
@@ -857,7 +857,7 @@ public final class WebViewTest {
       jsDialogs();
       dataUriIcon();
       serviceWorkers();
-      pr1614Callbacks();
+      defaultContractCallbacks();
       blobHistoryBack();
       printAdapter();
       supersededErrors();
@@ -1049,16 +1049,22 @@ public final class WebViewTest {
     vm.call(swCtrl, "setServiceWorkerClient", "(Landroid/webkit/ServiceWorkerClient;)V", (Object) null);
   }
 
-  private void pr1614Callbacks() throws Exception {
+  private void defaultContractCallbacks() throws Exception {
     java.util.List<String> heard = new java.util.ArrayList<>();
     Obj client = vm.valueObject("Landroid/webkit/WebViewClient;");
     client.data = new Dynamic.Target() {
       @Override public boolean matches(String key) {
-        return key.startsWith("onPageStarted(") || key.startsWith("doUpdateVisitedHistory(") || key.startsWith("onPageFinished(");
+        return key.startsWith("onPageStarted(") || key.startsWith("doUpdateVisitedHistory(")
+            || key.startsWith("onPageFinished(") || key.startsWith("onReceivedError(");
       }
       @Override public Object call(Vm guest, String key, Object[] words) {
         String name = key.substring(0, key.indexOf('('));
-        heard.add(name + ":" + words[2]);
+        if (name.equals("onReceivedError")) {
+          String u = (String) guest.call(guest.call(words[2], "getUrl", "()Landroid/net/Uri;"), "toString", "()Ljava/lang/String;");
+          heard.add("error:" + u);
+        } else {
+          heard.add(name + ":" + words[2]);
+        }
         return null;
       }
     };
@@ -1073,41 +1079,40 @@ public final class WebViewTest {
     web.setWebViewClient(client);
     web.setWebChromeClient(chrome);
 
-    // 0. Establish a known prior title so untitled page transition is observable.
-    web.loadDataWithBaseURL("https://before.example.test/", "<title>Before</title><p>b</p>", "text/html", "utf-8", null);
-    until(() -> heard.contains("onPageFinished:https://before.example.test/"), "before titled page");
-    heard.clear();
-
-    // 1. Untitled text: doUpdateVisitedHistory receives base URL, onReceivedTitle receives "about:blank".
+    // 1. Align with default runtime: doUpdateVisitedHistory gets history URL (about:blank), untitled text emits no onReceivedTitle.
     web.loadDataWithBaseURL("https://untitled.example.test/p", "<p>no title</p>", "text/html", "utf-8", null);
     until(() -> heard.contains("onPageFinished:https://untitled.example.test/p"), "untitled text finished");
-    if (!heard.contains("doUpdateVisitedHistory:https://untitled.example.test/p"))
-      throw new AssertionError("expected visited base URL: " + heard);
-    if (!heard.contains("title:about:blank"))
-      throw new AssertionError("expected untitled onReceivedTitle: " + heard);
+    if (!heard.contains("doUpdateVisitedHistory:about:blank"))
+      throw new AssertionError("expected default-contract visited about:blank: " + heard);
+    if (heard.contains("title:about:blank"))
+      throw new AssertionError("unexpected untitled onReceivedTitle: " + heard);
 
-    // 2. javascript: base succeeds as a page with callbacks reporting "javascript:1" and getUrl() == "about:blank".
+    // 2. Align with default runtime: javascript:1 base fails as net::ERR_FAILED (WebViewNavigationTest#aLoadThatNeverStartsIsAnError).
     heard.clear();
-    web.loadDataWithBaseURL("javascript:1", "<title>Kept</title><p>js-base-body</p>", "text/html", "utf-8", null);
-    until(() -> heard.contains("onPageFinished:javascript:1"), "javascript:1 finished");
-    if (!heard.contains("onPageStarted:javascript:1") || !heard.contains("doUpdateVisitedHistory:javascript:1")
-        || !heard.contains("title:Kept"))
-      throw new AssertionError("unexpected javascript:1 callbacks: " + heard);
-    expect("about:blank", web.getUrl());
-    expect("\"js-base-body\"", eval("document.body.textContent"));
-
-    // 3. WebRequests.unasked classifies android_asset, android_res, and content: correctly.
-    if (!WebRequests.unasked("file:///android_asset/a.html")
-        || !WebRequests.unasked("file:///android_res/raw/a.html")
-        || !WebRequests.unasked("content://pkg/doc")
-        || WebRequests.unasked("file:///data/app/a.html"))
-      throw new AssertionError("WebRequests.unasked mismatch");
+    web.loadDataWithBaseURL("javascript:1", "<p>text</p>", "text/html", "utf-8", null);
+    until(() -> heard.contains("error:javascript:1"), "javascript:1 failed as expected");
 
     web.setWebViewClient(null);
     web.setWebChromeClient(null);
   }
 
   private void blobHistoryBack() throws Exception {
+    // 1. Normal path (macOS 26+ native BackForward).
+    runBlobBackCase(false);
+    // 2. Deterministically exercise the macOS 15 Sequoia BackForward workaround on macOS 26+!
+    long before = Mac.blobBackWorkaroundCount();
+    Mac.setForceBlobBackWorkaround(true);
+    try {
+      runBlobBackCase(true);
+      long after = Mac.blobBackWorkaroundCount();
+      if (after != before + 1)
+        throw new AssertionError("expected macOS 15 blob BackForward workaround to fire once, before=" + before + " after=" + after);
+    } finally {
+      Mac.setForceBlobBackWorkaround(false);
+    }
+  }
+
+  private void runBlobBackCase(boolean forcedWorkaround) throws Exception {
     Web b = view();
     vm.call(b.getSettings(), "setJavaScriptEnabled", "(Z)V", 1);
     java.util.List<String> finished = new java.util.ArrayList<>();
@@ -1124,7 +1129,8 @@ public final class WebViewTest {
     eval(b, "location.href = URL.createObjectURL(new Blob(['<title>Two</title><p>two</p>'], {type:'text/html'})); 0");
     until(() -> finished.stream().anyMatch(u -> u.startsWith("blob:")), "blob page loaded");
     eval(b, "history.back(); 0");
-    until(() -> finished.stream().filter("about:blank"::equals).count() >= 2, "history.back to about:blank");
+    until(() -> finished.stream().filter("about:blank"::equals).count() >= 2,
+        "history.back to about:blank (forcedWorkaround=" + forcedWorkaround + ")");
     expect("about:blank", b.getUrl());
     b.destroy();
   }

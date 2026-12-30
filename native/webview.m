@@ -763,6 +763,8 @@ static NSMutableDictionary<NSNumber *, SimWebView *> *views;
 static NSString *bridgePrefix;
 static NSString *pageKey, *pageScript, *watchScript;  // PageScripts.java
 static long long nextCall = 1;
+static BOOL forceBlobBackWorkaround = NO;
+static long long blobBackWorkaroundCount = 0;
 static NSMutableDictionary<NSNumber *, void (^)(NSString *)> *calls;   // @JavascriptInterface calls in progress
 static NSMutableDictionary<NSNumber *, NSNumber *> *callOwner;         // call -> view
 
@@ -1422,7 +1424,8 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
   if (main && !redirect && action.navigationType == WKNavigationTypeBackForward
       && [self.there.scheme.lowercaseString isEqualToString:@"blob"]
       && [urlString(url).lowercaseString isEqualToString:@"about:blank"]
-      && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26) {
+      && (forceBlobBackWorkaround || NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26)) {
+    blobBackWorkaroundCount++;
     refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });
     NSURL *blank = url;
     __weak SimWebView *me = self;
@@ -2495,6 +2498,16 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeClearStorage(JNIEnv *en
         WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
     [store->data removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
   });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeForceBlobBackWorkaround(JNIEnv *env, jclass c, jboolean on) {
+  onMain(^{ forceBlobBackWorkaround = on ? YES : NO; });
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_webview_Mac_nativeBlobBackWorkaroundCount(JNIEnv *env, jclass c) {
+  __block long long count = 0;
+  dispatch_sync(dispatch_get_main_queue(), ^{ count = blobBackWorkaroundCount; });
+  return count;
 }
 
 // Between two tests: nothing a page has left (cookies, cache, storage) is there for the next.
