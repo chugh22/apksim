@@ -246,6 +246,17 @@ final class Commands {
     finally { Scratch.done(image); }
   }
 
+  // Only the host process owns the launcher. A stopped child must not consume
+  // home-screen input or answer inspection requests for the visible launcher.
+  private boolean launcherHandles(String verb, String arg) {
+    if (!fw.launcher.enabled()) return false;
+    if (fw.launcher.isShown()) return !verb.equals("permission");
+    if (!verb.equals("key")) return false;
+    String key = arg.split(" ", 2)[0].toUpperCase(Locale.ROOT);
+    if (key.startsWith("KEYCODE_")) key = key.substring(8);
+    return key.equals("HOME") || fw.launcher.watch() && key.equals("STEM_PRIMARY");
+  }
+
   String command(String line) throws IOException {
     fw.tick();
     if (fw.finished()) return "error: no activity";
@@ -260,7 +271,7 @@ final class Commands {
       case "home", "resume", "lock", "unlock" -> { if (!fw.launcher.enabled()) return "error: no activity"; }
     }
     if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
-    if (s != null && s.remote != null && !s.remoteEnded) {
+    if (s != null && s.remote != null && !s.remoteEnded && !launcherHandles(verb, arg)) {
       String remote = vm.processes.control(s, verb, line);
       if (remote != null) return remote;
     }

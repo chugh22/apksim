@@ -187,6 +187,24 @@ def no_activity(tmp):
     report("no child left after quitting without an activity", until(lambda: not any(map(alive, app.others())), 10))
 
 
+def remote_launcher(tmp):
+    app = App(tmp, "--launcher", "--processes", "declared", "--control", "auto",
+              "--activity", ".WebActivity", "--no-network")
+    if not app.says("first-frame"):
+        report("remote launcher startup", False, app.log()[-1200:])
+        app.end()
+        return
+    port = int(re.search(r"control port (\d+)", app.log())[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
+        for command, expected in (("nodes", "EditText"), ("key HOME", "ok"), ("launcher", "home"),
+                                  ("nodes", "clickable"), ("resume", "ok"), ("nodes", "EditText")):
+            sock.sendall((command + "\n").encode())
+            got = f.readline().decode().strip()
+            report("remote launcher " + command, expected in got and
+                   (expected != "clickable" or "EditText" not in got), got)
+    app.quit()
+
+
 def remote_activity(tmp):
     from png_pixels import read_png
     crash = subprocess.run([*CMD, "--processes", "declared", "--activity", ".CrashActivity",
@@ -373,6 +391,7 @@ if __name__ == "__main__":
         instrumentation(tmp)
         no_activity(tmp)
         remote_activity(tmp)
+        remote_launcher(tmp)
         screens(tmp)
         ends(tmp)
         offline(tmp)

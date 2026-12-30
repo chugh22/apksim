@@ -328,7 +328,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
 - Notifications have channels, groups, styles and actions, and the app can read its active ones. Alarms, clipboard, shortcuts,
   app settings, storage volumes, media routes, HTML text and cookies answer as on a phone. A simulated launcher accepts
   shortcut pins for the current guest and sends the success callback. The app can query and
-  update pinned shortcuts. There is no visible home screen or persistent launcher database.
+  update pinned shortcuts. Pins last for the current guest. Use `--launcher` to show a phone home screen
+  or a watch face. With `--processes declared`, `key HOME` shows the launcher even when the foreground
+  activity runs in a child. Use `nodes` to inspect the launcher and `resume` to return to the activity.
 - A game or player can draw with `lockCanvas` on a `SurfaceView`, a `TextureView` or a `Surface` from a thread of its own.
   `ImageReader` accepts RGBA_8888, RGBX_8888, RGB_565 and PRIVATE frames. PRIVATE images have no CPU
   planes. Their `HardwareBuffer` contains RGBA pixels. Closing the reader invalidates acquired images.
