@@ -14,6 +14,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -26,6 +27,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -40,18 +44,46 @@ import org.w3c.dom.NodeList;
  *       when a plugin claims it, otherwise copies the APK into {@code <dataSlot>/watch-faces/<pkg>-<sha256>.apk},
  *       parses {@code res/raw/watchface.xml}, and renders the WFF {@code <Scene>}, {@code <DigitalClock>},
  *       {@code <PartText>}, {@code <PartDraw>}, {@code <UserConfiguration>} styles, and {@code <ComplicationSlot>}s.</li>
- *   <li>Code watch faces ({@code WallpaperService} / {@code WatchFaceService}): binds the guest service via
- *       {@link Services#bindLocal}, tracks visibility/ambient/burn-in/low-bit/taps, and manages complication slots
- *       via {@link ArtWearComplications} (both app sources and built-in watch system complications).</li>
+ *   <li>Code watch faces ({@code WallpaperService} / {@code WatchFaceService}): binds
+ *       {@code com.google.android.wearable.action.WATCH_FACE_CONTROL} ({@code IWatchFaceControlService}) and
+ *       attaches a {@link GuestSurface}-backed {@code WallpaperService.Engine} so the guest face renders real
+ *       interactive pixels onto a canvas, handles {@code IInteractiveWatchFace} style/ambient/tap/complication
+ *       updates, and manages complication slots via {@link ArtWearComplications}.</li>
  * </ul>
  */
 final class ArtWearWatchFaces {
   static final String ACTION_WALLPAPER = "android.service.wallpaper.WallpaperService";
+  static final String ACTION_WATCH_FACE_CONTROL = "com.google.android.wearable.action.WATCH_FACE_CONTROL";
   static final String CAT_WATCH_FACE = "com.google.android.wearable.watchface.category.WATCH_FACE";
   static final String CAT_RUNTIME_FACE = "com.google.android.wearable.watchface.category.RUNTIME_WATCH_FACE_SERVICE";
 
+  private static final String I_CONTROL_STUB = "Landroidx/wear/watchface/control/IWatchFaceControlService$Stub;";
+  private static final String I_CONTROL = "Landroidx/wear/watchface/control/IWatchFaceControlService;";
+  private static final String I_PENDING_DESC = "androidx.wear.watchface.control.IPendingInteractiveWatchFace";
+  private static final String I_PENDING_STUB = "Landroidx/wear/watchface/control/IPendingInteractiveWatchFace$Stub;";
+  private static final String I_PENDING = "Landroidx/wear/watchface/control/IPendingInteractiveWatchFace;";
+  private static final String I_INTERACTIVE_STUB = "Landroidx/wear/watchface/control/IInteractiveWatchFace$Stub;";
+  private static final String I_INTERACTIVE = "Landroidx/wear/watchface/control/IInteractiveWatchFace;";
+  private static final String PARAMS_TYPE = "Landroidx/wear/watchface/control/data/WallpaperInteractiveWatchFaceInstanceParams;";
+  private static final String DEVICE_CONFIG_TYPE = "Landroidx/wear/watchface/data/DeviceConfig;";
+  private static final String WATCH_UI_STATE_TYPE = "Landroidx/wear/watchface/data/WatchUiState;";
+  private static final String USER_STYLE_WIRE_TYPE = "Landroidx/wear/watchface/style/data/UserStyleWireFormat;";
+  private static final String ID_COMP_DATA_TYPE = "Landroidx/wear/watchface/data/IdAndComplicationDataWireFormat;";
+  private static final String COMP_DATA_TYPE = "Landroid/support/wearable/complications/ComplicationData;";
+  private static final String COMP_TEXT_TYPE = "Landroid/support/wearable/complications/ComplicationText;";
+  private static final int PENDING_TX_API_VERSION = 2;
+  private static final int PENDING_TX_CREATED = 3;
+  private static final int PENDING_TX_CRASHED = 4;
+  private static final int FILTER_ALL = 1;
+
   private final Framework fw;
   private final Vm vm;
+  private final ThreadPoolExecutor calls = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS,
+      new LinkedBlockingQueue<>(), r -> {
+        Thread t = new Thread(r, "apksim-watch-face");
+        t.setDaemon(true);
+        return t;
+      });
 
   // Currently picked watch face (either a manifest service class name or a WFF APK)
   private String pickedService;
@@ -64,8 +96,17 @@ final class ArtWearWatchFaces {
   private boolean burnIn;
   private boolean lowBit;
   private int tapCount;
+  private int generation;
+  private int styleSeq;
+  private String instanceId = "apksim-face";
+  private GuestSurface faceSurface;
+  private volatile BufferedImage canvasFrame;
   private Obj wallpaperBinder;
+  private Obj wallpaperEngine;
+  private volatile Obj interactiveFace;
   private Services.Listener serviceListener;
+  private Services.Listener controlListener;
+  private String controlError;
 
   // User style selections (SETTING -> OPTION)
   private final Map<String, String> styles = new LinkedHashMap<>();
@@ -121,6 +162,7 @@ final class ArtWearWatchFaces {
   ArtWearWatchFaces(Framework fw) {
     this.fw = fw;
     this.vm = fw.vm;
+    calls.allowCoreThreadTimeOut(true);
   }
 
   static ArtWearWatchFaces of(Vm vm) {
@@ -128,6 +170,8 @@ final class ArtWearWatchFaces {
   }
 
   boolean hasPicked() { return pickedService != null || pickedWffApk != null; }
+
+  boolean hasCanvasFrame() { return canvasFrame != null; }
 
   String pickedName() {
     if (pickedWffApk != null) return wffSpec != null ? wffSpec.pkg : pickedWffApk.getFileName().toString();
@@ -156,13 +200,18 @@ final class ArtWearWatchFaces {
   void pickService(String serviceName) {
     dropCurrent();
     pickedService = serviceName;
-    if (serviceName != null) bindService(serviceName);
+    if (serviceName != null) startCodeFace(serviceName);
     fw.dirty = true;
   }
 
   void setVisible(boolean v) {
     visible = v;
-    if (v && pickedService != null && !bound) bindService(pickedService);
+    if (v && pickedService != null && !bound && controlListener == null) startCodeFace(pickedService);
+    if (wallpaperEngine != null) {
+      try {
+        vm.call(wallpaperEngine, "setHostVisible", "(Z)V", v ? 1 : 0);
+      } catch (RuntimeException ignored) {}
+    }
     if (pluginHandled) {
       ArtWearTiles.PluginWearBridge.wearAction(fw, v ? "enter" : "leave", "");
     }
@@ -177,11 +226,24 @@ final class ArtWearWatchFaces {
     tapCount++;
     if (ambient) {
       ambient = false;
+      pushAmbientState();
       fw.dirty = true;
       return;
     }
     if (pluginHandled) {
       ArtWearTiles.PluginWearBridge.wearAction(fw, "tap", Math.round(x) + " " + Math.round(y));
+    }
+    Obj face = interactiveFace;
+    if (face != null) {
+      int tx = Math.round(x), ty = Math.round(y);
+      int gen = generation;
+      calls.execute(() -> {
+        if (gen != generation) return;
+        try {
+          vm.call(face, "sendTouchEvent", "(III)V", tx, ty, 0 /* TAP_TYPE_DOWN */);
+          vm.call(face, "sendTouchEvent", "(III)V", tx, ty, 2 /* TAP_TYPE_UP */);
+        } catch (RuntimeException ignored) {}
+      });
     }
     fw.dirty = true;
   }
@@ -243,24 +305,33 @@ final class ArtWearWatchFaces {
           return "error: unknown option " + v + " for " + k;
         }
         styles.put(k, v);
+        pushStyleUpdate();
         fw.dirty = true;
         return "ok";
       }
       case "ambient" -> {
         if (parts.length < 2) return ambient ? "ambient on" + (burnIn ? " burnin" : "") + (lowBit ? " lowbit" : "") : "ambient off";
         if (parts[1].equals("on")) {
+          boolean nextBurnIn = trimmed.contains("burnin");
+          boolean nextLowBit = trimmed.contains("lowbit");
+          boolean deviceChanged = pickedService != null && (nextBurnIn != burnIn || nextLowBit != lowBit);
           ambient = true;
-          burnIn = trimmed.contains("burnin");
-          lowBit = trimmed.contains("lowbit");
+          burnIn = nextBurnIn;
+          lowBit = nextLowBit;
           if (pluginHandled) ArtWearTiles.PluginWearBridge.wearAction(fw, "ambient", "on");
+          if (deviceChanged) restartCodeFacePreservingState();
+          else pushAmbientState();
           fw.dirty = true;
           return "ok";
         }
         if (parts[1].equals("off")) {
+          boolean deviceChanged = pickedService != null && (burnIn || lowBit);
           ambient = false;
           burnIn = false;
           lowBit = false;
           if (pluginHandled) ArtWearTiles.PluginWearBridge.wearAction(fw, "ambient", "off");
+          if (deviceChanged) restartCodeFacePreservingState();
+          else pushAmbientState();
           fw.dirty = true;
           return "ok";
         }
@@ -270,6 +341,265 @@ final class ArtWearWatchFaces {
         return "error: usage: watchface [status | list | show [NAME|FACE.apk] | remove | set SLOT SOURCE [TYPE] | style [K=V] | ambient [on|off]]";
       }
     }
+  }
+
+  private void restartCodeFacePreservingState() {
+    String svc = pickedService;
+    if (svc == null) return;
+    unbindService();
+    startCodeFace(svc);
+  }
+
+  private void startCodeFace(String serviceName) {
+    unbindService();
+    int gen = ++generation;
+    controlError = null;
+    instanceId = "apksim-face-" + gen;
+    faceSurface = new GuestSurface(vm, fw.width, fw.height, frame -> {
+      if (generation != gen || frame == null) return;
+      canvasFrame = copyImage(frame);
+      fw.dirty = true;
+    }, true);
+
+    // Bind IWatchFaceControlService first (as AndroidX WatchFaceService expects) so the control
+    // service registers the pending interactive watch face before WallpaperService.Engine attaches.
+    Obj controlIntent = vm.allocate(Intents.TYPE);
+    vm.call(controlIntent, "<init>", "(Ljava/lang/String;)V", ACTION_WATCH_FACE_CONTROL);
+    vm.call(controlIntent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", fw.manifest.packageName());
+    controlListener = (what, binder) -> {
+      if (gen != generation) return;
+      if (what == Services.CONNECTED && binder instanceof Obj b) {
+        requestInteractiveWatchFace(gen, serviceName, b);
+      } else if (what == Services.NULL) {
+        attachWallpaperEngine(gen, serviceName);
+      }
+    };
+    if (!Services.of(vm).bindLocal(controlIntent, controlListener, 1, null)) {
+      controlListener = null;
+      attachWallpaperEngine(gen, serviceName);
+    }
+  }
+
+  private void requestInteractiveWatchFace(int gen, String serviceName, Obj controlBinder) {
+    calls.execute(() -> {
+      if (gen != generation) return;
+      try {
+        Obj control = (Obj) vm.callStatic(I_CONTROL_STUB, "asInterface", "(Landroid/os/IBinder;)" + I_CONTROL, controlBinder);
+        Obj device = vm.construct(DEVICE_CONFIG_TYPE, "(ZZJJ)V",
+            lowBit ? 1 : 0, burnIn ? 1 : 0, 36_600_000L, 36_600_000L);
+        Obj uiState = vm.construct(WATCH_UI_STATE_TYPE, "(ZI)V", ambient ? 1 : 0, FILTER_ALL);
+        Obj styleWire = buildUserStyleWireFormat();
+        Obj emptyList = vm.construct("Ljava/util/ArrayList;", "()V");
+        Obj params = vm.construct(PARAMS_TYPE,
+            "(Ljava/lang/String;" + DEVICE_CONFIG_TYPE + WATCH_UI_STATE_TYPE + USER_STYLE_WIRE_TYPE + "Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)V",
+            instanceId, device, uiState, styleWire, emptyList, null, null);
+        Obj pendingHost = Binders.host(vm, I_PENDING_DESC, (code, data, reply, flags) -> {
+          if (code == PENDING_TX_API_VERSION) {
+            if (reply != null) {
+              vm.call(reply, "writeNoException", "()V");
+              vm.call(reply, "writeInt", "(I)V", 1);
+            }
+            return true;
+          }
+          if (code == PENDING_TX_CREATED) {
+            vm.call(data, "enforceInterface", "(Ljava/lang/String;)V", I_PENDING_DESC);
+            Obj madeBinder = (Obj) vm.call(data, "readStrongBinder", "()Landroid/os/IBinder;");
+            if (reply != null) vm.call(reply, "writeNoException", "()V");
+            if (madeBinder != null) {
+              calls.execute(() -> onInteractiveCreated(gen, madeBinder));
+            }
+            return true;
+          }
+          if (code == PENDING_TX_CRASHED) {
+            vm.call(data, "enforceInterface", "(Ljava/lang/String;)V", I_PENDING_DESC);
+            if (reply != null) vm.call(reply, "writeNoException", "()V");
+            controlError = "watch face crashed";
+            return true;
+          }
+          return false;
+        });
+        Obj pending = (Obj) vm.callStatic(I_PENDING_STUB, "asInterface", "(Landroid/os/IBinder;)" + I_PENDING, pendingHost);
+        Object there = vm.call(control, "getOrCreateInteractiveWatchFace",
+            "(" + PARAMS_TYPE + I_PENDING + ")" + I_INTERACTIVE, params, pending);
+        if (there instanceof Obj made) {
+          onInteractiveCreated(gen, made);
+        } else {
+          fw.loopers.postMain(() -> attachWallpaperEngine(gen, serviceName));
+        }
+      } catch (RuntimeException e) {
+        controlError = e.getMessage();
+        fw.loopers.postMain(() -> attachWallpaperEngine(gen, serviceName));
+      }
+    });
+  }
+
+  private void attachWallpaperEngine(int gen, String serviceName) {
+    if (gen != generation) return;
+    Obj intent = vm.allocate(Intents.TYPE);
+    vm.call(intent, "<init>", "(Ljava/lang/String;)V", ACTION_WALLPAPER);
+    Intents.of(intent).component = new Component(fw.manifest.packageName(), serviceName);
+    serviceListener = (what, binder) -> {
+      if (gen != generation) return;
+      if (what == Services.CONNECTED && binder instanceof Obj b) {
+        wallpaperBinder = b;
+        bound = true;
+        try {
+          Obj svc = (Obj) vm.call(b, "service", "()Landroid/service/wallpaper/WallpaperService;");
+          if (svc != null && faceSurface != null) {
+            wallpaperEngine = (Obj) vm.call(svc, "createAttachedEngine",
+                "(Landroid/view/SurfaceHolder;II)Landroid/service/wallpaper/WallpaperService$Engine;",
+                faceSurface.holder, fw.width, fw.height);
+          }
+        } catch (RuntimeException e) {
+          controlError = e.getMessage();
+        }
+        fw.dirty = true;
+      } else {
+        wallpaperBinder = null;
+        wallpaperEngine = null;
+        bound = false;
+      }
+    };
+    bound = Services.of(vm).bindLocal(intent, serviceListener, 1, null);
+  }
+
+  private void onInteractiveCreated(int gen, Obj madeOrBinder) {
+    Obj face = madeOrBinder;
+    if (!vm.hasMethod(face, "setWatchUiState", "(" + WATCH_UI_STATE_TYPE + ")V")) {
+      face = (Obj) vm.callStatic(I_INTERACTIVE_STUB, "asInterface", "(Landroid/os/IBinder;)" + I_INTERACTIVE, madeOrBinder);
+    }
+    if (gen != generation) {
+      releaseInteractive(face);
+      return;
+    }
+    interactiveFace = face;
+    fw.loopers.postMain(() -> {
+      if (gen != generation) return;
+      pushAmbientState();
+      pushComplicationData();
+      fw.dirty = true;
+    });
+  }
+
+  private void pushAmbientState() {
+    Obj face = interactiveFace;
+    if (face == null) return;
+    int gen = generation;
+    boolean isAmb = ambient;
+    calls.execute(() -> {
+      if (gen != generation) return;
+      try {
+        Obj uiState = vm.construct(WATCH_UI_STATE_TYPE, "(ZI)V", isAmb ? 1 : 0, FILTER_ALL);
+        vm.call(face, "setWatchUiState", "(" + WATCH_UI_STATE_TYPE + ")V", uiState);
+        if (isAmb) vm.call(face, "ambientTickUpdate", "()V");
+      } catch (RuntimeException ignored) {}
+    });
+  }
+
+  private void pushStyleUpdate() {
+    Obj face = interactiveFace;
+    if (face == null) return;
+    int gen = generation;
+    String nextId = instanceId + "#" + (++styleSeq);
+    Map<String, String> snapshot = new LinkedHashMap<>(styles);
+    calls.execute(() -> {
+      if (gen != generation) return;
+      try {
+        Obj styleWire = buildUserStyleWireFormat(snapshot);
+        vm.call(face, "updateWatchfaceInstance", "(Ljava/lang/String;" + USER_STYLE_WIRE_TYPE + ")V", nextId, styleWire);
+        fw.loopers.postMain(this::pushComplicationData);
+      } catch (RuntimeException ignored) {}
+    });
+  }
+
+  private void pushComplicationData() {
+    Obj face = interactiveFace;
+    if (face == null || slots.isEmpty()) return;
+    int gen = generation;
+    ArtWearComplications comps = ArtWearComplications.of(vm);
+    Obj list = vm.construct("Ljava/util/ArrayList;", "()V");
+    int count = 0;
+    for (var entry : slots.entrySet()) {
+      int slotId;
+      try {
+        slotId = Integer.parseInt(entry.getKey());
+      } catch (NumberFormatException e) {
+        continue;
+      }
+      Obj compData = buildComplicationData(entry.getValue(), comps);
+      if (compData == null) continue;
+      Obj wire = vm.construct(ID_COMP_DATA_TYPE, "(I" + COMP_DATA_TYPE + ")V", slotId, compData);
+      vm.call(list, "add", "(Ljava/lang/Object;)Z", wire);
+      count++;
+    }
+    if (count == 0) return;
+    calls.execute(() -> {
+      if (gen != generation) return;
+      try {
+        vm.call(face, "updateComplicationData", "(Ljava/util/List;)V", list);
+      } catch (RuntimeException ignored) {}
+    });
+  }
+
+  private Obj buildComplicationData(SlotBinding binding, ArtWearComplications comps) {
+    try {
+      if (binding.active != null) {
+        ArtWearComplications.Data d = binding.active.currentData();
+        if (d != null && d.fields() != null) {
+          Obj p = (Obj) vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+          try {
+            vm.call(p, "writeInt", "(I)V", d.type());
+            vm.call(p, "writeBundle", "(Landroid/os/Bundle;)V", d.fields());
+            vm.call(p, "setDataPosition", "(I)V", 0);
+            DexClass compCls = vm.definition(COMP_DATA_TYPE);
+            Obj creator = compCls != null ? (Obj) compCls.staticValue("CREATOR") : null;
+            if (creator == null) return null;
+            return (Obj) vm.call(creator, "createFromParcel", "(" + Parcels.TYPE + ")Ljava/lang/Object;", p);
+          } finally {
+            vm.call(p, "recycle", "()V");
+          }
+        }
+      }
+      String text = binding.text(comps);
+      if (text == null || text.isEmpty()) return null;
+      Obj ct = (Obj) vm.callStatic(COMP_TEXT_TYPE, "plainText", "(Ljava/lang/CharSequence;)" + COMP_TEXT_TYPE, text);
+      Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 3 /* TYPE_SHORT_TEXT */);
+      vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
+      return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
+
+  private Obj buildUserStyleWireFormat() {
+    return buildUserStyleWireFormat(styles);
+  }
+
+  private Obj buildUserStyleWireFormat(Map<String, String> map) {
+    Obj guestMap = vm.construct("Ljava/util/LinkedHashMap;", "()V");
+    for (var e : map.entrySet()) {
+      byte[] val = e.getValue().getBytes(StandardCharsets.UTF_8);
+      vm.call(guestMap, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", e.getKey(), val);
+    }
+    return vm.construct(USER_STYLE_WIRE_TYPE, "(Ljava/util/Map;)V", guestMap);
+  }
+
+  private void releaseInteractive(Obj face) {
+    if (face == null) return;
+    try {
+      vm.call(face, "release", "()V");
+    } catch (RuntimeException ignored) {}
+  }
+
+  private static BufferedImage copyImage(BufferedImage src) {
+    BufferedImage out = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_ARGB_PRE);
+    Graphics2D g = out.createGraphics();
+    try {
+      g.drawImage(src, 0, 0, null);
+    } finally {
+      g.dispose();
+    }
+    return out;
   }
 
   private String showWffApk(String apkArg) {
@@ -342,7 +672,6 @@ final class ArtWearWatchFaces {
 
       ZipEntry xmlEntry = zip.getEntry("res/raw/watchface.xml");
       if (xmlEntry == null) {
-        // Search any res/raw/*.xml
         var en = zip.entries();
         while (en.hasMoreElements()) {
           ZipEntry candidate = en.nextElement();
@@ -445,13 +774,17 @@ final class ArtWearWatchFaces {
         return "error: " + source + " has no " + chosenType + "; it has " + String.join(", ", sys.types);
       }
       slots.put(slotId, new SlotBinding(source, chosenType, sys, null));
+      pushComplicationData();
       fw.dirty = true;
       return "ok " + slotId + "=" + source + " " + chosenType;
     }
     try {
       Info info = comps.findSource(source);
       String chosenType = comps.pickType(info, type);
-      ArtWearComplications.Active act = comps.activate(info, chosenType, () -> fw.dirty = true);
+      ArtWearComplications.Active act = comps.activate(info, chosenType, () -> {
+        pushComplicationData();
+        fw.dirty = true;
+      });
       slots.put(slotId, new SlotBinding(source, chosenType, null, act));
       fw.dirty = true;
       return "ok " + slotId + "=" + source + " " + chosenType;
@@ -460,29 +793,29 @@ final class ArtWearWatchFaces {
     }
   }
 
-  private void bindService(String serviceName) {
-    unbindService();
-    Obj intent = vm.allocate(Intents.TYPE);
-    vm.call(intent, "<init>", "(Ljava/lang/String;)V", ACTION_WALLPAPER);
-    Intents.of(intent).component = new Component(fw.manifest.packageName(), serviceName);
-    serviceListener = (what, binder) -> {
-      if (what == Services.CONNECTED && binder instanceof Obj b) {
-        wallpaperBinder = b;
-        bound = true;
-        fw.dirty = true;
-      } else {
-        wallpaperBinder = null;
-        bound = false;
-      }
-    };
-    bound = Services.of(vm).bindLocal(intent, serviceListener, 1, null);
-  }
-
   private void unbindService() {
+    generation++;
+    Obj prevFace = interactiveFace;
+    interactiveFace = null;
+    if (prevFace != null) {
+      calls.execute(() -> releaseInteractive(prevFace));
+    }
+    if (wallpaperEngine != null) {
+      try {
+        vm.call(wallpaperEngine, "detachFromSurface", "()V");
+      } catch (RuntimeException ignored) {}
+      wallpaperEngine = null;
+    }
     if (serviceListener != null) {
       Services.of(vm).unbind(serviceListener);
       serviceListener = null;
     }
+    if (controlListener != null) {
+      Services.of(vm).unbind(controlListener);
+      controlListener = null;
+    }
+    faceSurface = null;
+    canvasFrame = null;
     wallpaperBinder = null;
     bound = false;
   }
@@ -503,14 +836,26 @@ final class ArtWearWatchFaces {
     ambient = false;
     burnIn = false;
     lowBit = false;
+    controlError = null;
   }
 
-  /** Renders the picked watch face (plugin, WFF XML, or bound service) onto a {@link BufferedImage}, or null for default clock. */
+  /** Renders the picked watch face (plugin, live canvas, or WFF XML) onto a {@link BufferedImage}, or null for default clock. */
   BufferedImage renderBackground(int w, int h) {
     if (!hasPicked()) return null;
     if (pluginHandled) {
       BufferedImage img = ArtWearTiles.PluginWearBridge.renderWear(fw, w, h);
       if (img != null) return img;
+    }
+    BufferedImage live = canvasFrame;
+    if (live != null) {
+      BufferedImage out = Scratch.image(w, h);
+      Graphics2D g = out.createGraphics();
+      try {
+        g.drawImage(live, 0, 0, w, h, null);
+      } finally {
+        g.dispose();
+      }
+      return out;
     }
     if (wffSpec != null) {
       BufferedImage img = Scratch.image(w, h);
@@ -585,7 +930,11 @@ final class ArtWearWatchFaces {
     if (pickedWffApk != null) {
       sb.append(wffSpec != null ? wffSpec.pkg : pickedWffApk.getFileName().toString()).append(" wff");
     } else {
-      sb.append(shortName(pickedService)).append(bound ? (visible ? " visible" : " bound") : " not loaded (launcher face)");
+      sb.append(shortName(pickedService));
+      if (interactiveFace != null && canvasFrame != null) sb.append(" canvas");
+      else if (bound) sb.append(visible ? " visible" : " bound");
+      else sb.append(" not loaded (launcher face)");
+      if (controlError != null) sb.append(" error=").append(controlError);
     }
     if (ambient) {
       sb.append(" ambient");

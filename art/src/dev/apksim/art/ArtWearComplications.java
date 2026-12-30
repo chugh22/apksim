@@ -464,6 +464,12 @@ final class ArtWearComplications {
       error = why.replaceAll("\\R", " ");
     }
 
+    Data currentData() {
+      if (data == null) return null;
+      Data d = currentEntry(data);
+      return valid(d) ? d : null;
+    }
+
     String shortText() {
       if (data == null) return "";
       Data d = currentEntry(data);

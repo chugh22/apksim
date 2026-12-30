@@ -61,6 +61,7 @@ final class ArtWearTiles {
   private final Vm vm;
   private int nextId = 1;
   private final Map<String, Integer> tileIds = new HashMap<>();
+  private final Map<String, Integer> activeContainers = new HashMap<>();
   private final Set<String> addedSent = new HashSet<>();
   private final Set<String> removed = new HashSet<>();
   private Active current;
@@ -78,11 +79,27 @@ final class ArtWearTiles {
     return vm.state(ArtWearTiles.class, v -> new ArtWearTiles(v.framework));
   }
 
-  /** Intercepts {@code TileService.getUpdater(context).requestUpdate(...)} service binds. */
+  /** Intercepts {@code TileService.getUpdater(context).requestUpdate(...)} and Glance Wear widget update binds. */
   static Obj systemBinder(Vm vm, Obj intent) {
     String action = Intents.of(intent).action;
-    if (!ACTION_UPDATE_REQUESTER.equals(action)) return null;
-    return of(vm).updaterBinder();
+    if (ACTION_UPDATE_REQUESTER.equals(action)) return of(vm).updaterBinder();
+    if (ArtWearWidgets.ACTION_WIDGET_UPDATER.equals(action)) return ArtWearWidgets.of(vm).updaterBinder();
+    return null;
+  }
+
+  static boolean isSystemUpdaterIntent(Obj intent) {
+    if (intent == null) return false;
+    String action = Intents.of(intent).action;
+    return ACTION_UPDATE_REQUESTER.equals(action) || ArtWearWidgets.ACTION_WIDGET_UPDATER.equals(action);
+  }
+
+  private void syncTilesManager() {
+    Map<String, Integer> activeIds = new HashMap<>();
+    for (String svc : addedSent) {
+      Integer id = tileIds.get(svc);
+      if (id != null) activeIds.put(svc, id);
+    }
+    ArtWearWidgets.of(vm).syncTilesManager(activeIds, activeContainers);
   }
 
   private Obj updaterBinder() {
@@ -217,6 +234,8 @@ final class ArtWearTiles {
         String name = current.serviceName;
         removed.add(name);
         addedSent.remove(name);
+        activeContainers.remove(name);
+        syncTilesManager();
         current.remove();
         current = null;
         if (name.equals(lastTile)) { lastTile = null; lastContainer = -1; }
@@ -278,19 +297,26 @@ final class ArtWearTiles {
     }
   }
 
-  /** Renders the active tile (delegating to plugin renderer if active, else rendering decoded ProtoLayout elements). */
+  /** Renders the active tile or native Glance Wear widget onto a {@link BufferedImage}, or null for default launcher list. */
   BufferedImage renderPlugin(int width, int height) {
     if (current != null && current.pluginHandled) {
       return PluginWearBridge.renderWear(fw, width, height);
     }
+    if (current != null && current.nativeWidget != null) {
+      return current.nativeWidget.renderWidget(width, height);
+    }
     return null;
   }
 
-  /** Populates launcher layout items from the active tile's decoded ProtoLayout tree. */
+  /** Populates launcher layout items from the active tile's decoded ProtoLayout tree or native widget. */
   void layoutInto(List<ArtLauncher.Item> items, int w, int h, int dpPad) {
     if (current == null) {
       items.add(new ArtLauncher.Item(dpPad, h / 2 - dp(16), w - dpPad, h / 2 + dp(16),
           "No tiles", "Tiles", false, false, false, false, null, null));
+      return;
+    }
+    if (current.nativeWidget != null) {
+      current.nativeWidget.layoutInto(items, w, h, dpPad);
       return;
     }
     String hostErr = missingHostError();
@@ -382,6 +408,7 @@ final class ArtWearTiles {
     final boolean widget;
     final int container;
     boolean pluginHandled;
+    ArtWearWidgets.ActiveWidget nativeWidget;
     private Obj provider;
     private boolean bound, entered, closed, waiting;
     private int requests, answers;
@@ -460,7 +487,15 @@ final class ArtWearTiles {
         fail(hostErr);
         return;
       }
-      // 3. Direct AIDL binding to the guest TileService.
+      // 3. Native Glance Wear widget playback without an external plugin.
+      if (widget) {
+        boolean newlyAdded = addedSent.add(serviceName);
+        nativeWidget = ArtWearWidgets.of(vm).open(serviceName, id, container, newlyAdded);
+        activeContainers.put(serviceName, nativeWidget.resolvedContainer());
+        syncTilesManager();
+        return;
+      }
+      // 4. Direct AIDL binding to the guest TileService.
       waiting = true;
       error = null;
       Obj intent = vm.allocate(Intents.TYPE);
@@ -487,6 +522,10 @@ final class ArtWearTiles {
         fw.dirty = true;
         return;
       }
+      if (nativeWidget != null) {
+        nativeWidget.refresh();
+        return;
+      }
       if (provider != null) requestTile();
     }
 
@@ -495,6 +534,10 @@ final class ArtWearTiles {
       closed = true;
       if (pluginHandled) {
         PluginWearBridge.wearAction(fw, "remove", "");
+        return;
+      }
+      if (nativeWidget != null) {
+        nativeWidget.remove();
         return;
       }
       if (provider != null) {
@@ -510,6 +553,10 @@ final class ArtWearTiles {
       if (pluginHandled) {
         PluginWearBridge.wearAction(fw, "leave", "");
         PluginWearBridge.wearAction(fw, "close", "");
+        return;
+      }
+      if (nativeWidget != null) {
+        nativeWidget.close();
         return;
       }
       if (provider != null && entered) {
@@ -663,6 +710,7 @@ final class ArtWearTiles {
         String s = PluginWearBridge.wearAction(fw, "status", "");
         return s != null && !s.isEmpty() ? s : "shown (plugin)";
       }
+      if (nativeWidget != null) return nativeWidget.status();
       if (error != null) return "error: " + error;
       if (waiting) return "loading";
       return "shown requests=" + requests + " answers=" + answers;

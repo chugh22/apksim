@@ -413,13 +413,6 @@ final class Services {
     if (self == null) return Platform.MISSING;
     Services all = of(vm);
     if (owner.equals(WORK)) return work(vm, all, method, self, a);
-    if (owner.equals(WALLPAPER)) {
-      if (method.equals("onBind(" + INTENT + ")" + BINDER)) {
-        return Binders.host(vm, "android.service.wallpaper.IWallpaperService", (code, data, reply, flags) -> true);
-      }
-      if (method.equals("<init>()V") || method.equals("onCreate()V") || method.equals("onDestroy()V")) return null;
-      return Platform.MISSING;
-    }
     Running r;
     synchronized (all) { r = all.byService.get(self); }
     switch (method) {
@@ -467,7 +460,6 @@ final class Services {
 
   /** IntentService: one worker thread that handles each start in turn, then stops the service. */
   static final String WORK = "Landroid/app/IntentService;";
-  static final String WALLPAPER = "Landroid/service/wallpaper/WallpaperService;";
   private record Worker(Obj thread, Obj handler) {}
   private final Map<Obj, Object> workers = new IdentityHashMap<>();
 

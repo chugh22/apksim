@@ -15,6 +15,9 @@ import java.util.TimeZone;
 /** Tests for {@code --launcher} in ART: Wear OS watch face/apps/notifications/ongoing/tiles/faces and Phone home/shortcuts. */
 public final class LauncherTest {
   private static final Path VIEW_APK = Path.of("testapks/view-fixture/view-fixture.apk");
+  private static final Path WEARAPP_APK = Path.of("testapks/wearapp/build/outputs/apk/debug/wearapp-debug.apk");
+  private static final Path WATCHFACE_APK = Path.of("testapks/wearapp/watchface/build/outputs/apk/debug/watchface-debug.apk");
+  private static final Path FORMATFACE_APK = Path.of("testapks/wearapp/formatface/build/outputs/apk/debug/formatface-debug.apk");
   private static final String S = "Ljava/lang/String;";
   private static final String CS = "Ljava/lang/CharSequence;";
   private static final String CONTEXT = "Landroid/content/Context;";
@@ -380,6 +383,10 @@ public final class LauncherTest {
         check(homeNodes.contains("Home screen") && homeNodes.contains("9:41"), "phone home nodes: " + homeNodes);
         BufferedImage homeImg = vm.framework.render();
         check(homeImg != null && homeImg.getWidth() == 822 && homeImg.getHeight() == 1782, "phone home image size");
+        int homeTopRgb = homeImg.getRGB(40, 40) & 0xFFFFFF;
+        int homeBotRgb = homeImg.getRGB(40, 1740) & 0xFFFFFF;
+        check(homeTopRgb != 0 && homeTopRgb != homeBotRgb,
+            "phone home gradient pixels must be non-black and distinct: top=" + Integer.toHexString(homeTopRgb) + " bot=" + Integer.toHexString(homeBotRgb));
         Scratch.done(homeImg);
 
         // Publish a dynamic shortcut via ShortcutManager
@@ -423,12 +430,158 @@ public final class LauncherTest {
     }
   }
 
+  private interface Cond { boolean ok() throws Exception; }
+
+  private static void waitUntil(Framework fw, long timeoutMs, Cond cond, String what) throws Exception {
+    long end = System.currentTimeMillis() + timeoutMs;
+    while (System.currentTimeMillis() < end) {
+      fw.tick();
+      if (cond.ok()) return;
+      Thread.sleep(25);
+    }
+    throw new AssertionError("timed out waiting for: " + what);
+  }
+
+  private static void testPlainFaceCanvasPixels() throws Exception {
+    if (!java.nio.file.Files.isRegularFile(WATCHFACE_APK)) return;
+    Apk apk = Apk.read(WATCHFACE_APK);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = apk.manifest();
+      vm.resources.configure(WATCHFACE_APK, apk.index(), "en-US");
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.launcher.enable();
+      vm.framework.application(apk.manifest().application());
+      vm.framework.launcher.startAtHome();
+      vm.framework.tick();
+
+      expect("ok", vm.framework.command("watchface show .PlainFace"));
+      waitUntil(vm.framework, 5000, () -> vm.framework.command("watchface status").contains("canvas"), "PlainFace canvas");
+      BufferedImage redImg = vm.framework.render();
+      int redBg = redImg.getRGB(40, 40) & 0xFFFFFF;
+      int redBar = redImg.getRGB(227, 90) & 0xFFFFFF;
+      Scratch.done(redImg);
+      expect(0x400000, redBg);
+      expect(0x400000, redBar);
+
+      expect("ok", vm.framework.command("watchface style color=green"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int c = img.getRGB(40, 40) & 0xFFFFFF;
+        Scratch.done(img);
+        return c == 0x004000;
+      }, "PlainFace green style pixel");
+
+      expect("ok", vm.framework.command("tap 227 227"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int c = img.getRGB(227, 90) & 0xFFFFFF;
+        Scratch.done(img);
+        return c == 0x00FF00;
+      }, "PlainFace tap green bar pixel");
+
+      expect("ok", vm.framework.command("watchface ambient on burnin"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int bg = img.getRGB(40, 40) & 0xFFFFFF;
+        int bar = img.getRGB(227, 90) & 0xFFFFFF;
+        Scratch.done(img);
+        return bg == 0x000000 && bar == 0xFFFFFF;
+      }, "PlainFace ambient burn-in white bar pixel");
+
+      // Complication slot 100 -> renders white complication box at RectF(0.2, 0.65, 0.45, 0.85)
+      expect("ok", vm.framework.command("watchface ambient off"));
+      check(vm.framework.command("watchface set 100 .CountComplication").startsWith("ok "), "set slot 100 CountComplication");
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int box = img.getRGB(140, 340) & 0xFFFFFF;
+        Scratch.done(img);
+        return box == 0xFFFFFF;
+      }, "PlainFace complication box white pixel");
+
+      expect("ok", vm.framework.command("watchface remove"));
+    }
+  }
+
+  private static void testNativeGlanceWearWidgets() throws Exception {
+    if (!java.nio.file.Files.isRegularFile(WEARAPP_APK)) return;
+    Apk apk = Apk.read(WEARAPP_APK);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = apk.manifest();
+      vm.resources.configure(WEARAPP_APK, apk.index(), "en-US");
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.launcher.enable();
+      vm.framework.application(apk.manifest().application());
+      vm.framework.launcher.startAtHome();
+      vm.framework.tick();
+
+      check(vm.framework.command("tile show .CounterWidgetService").startsWith("ok "), "show CounterWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Taps 0"), "CounterWidget Taps 0");
+      String nodes0 = vm.framework.command("nodes");
+      check(nodes0.contains("Type 1 187x112"), "large container size: " + nodes0);
+      check(nodes0.contains("Widget events a"), "onAdded event: " + nodes0);
+
+      // Verify green Remote Compose container pixels (0x006000)
+      BufferedImage wImg = vm.framework.render();
+      int outerBg = wImg.getRGB(10, 10) & 0xFFFFFF;
+      int cardBg = wImg.getRGB(80, 227) & 0xFFFFFF;
+      Scratch.done(wImg);
+      expect(0x000000, outerBg);
+      expect(0x006000, cardBg);
+
+      // Tap "Tap" -> broadcasts CounterWidgetReceiver -> triggerUpdateAll -> updates to "Taps 1"
+      check(vm.framework.command("tap-text Tap").startsWith("tapped "), "tap widget Tap");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Taps 1"), "CounterWidget Taps 1");
+
+      // Small container
+      check(vm.framework.command("tile show .CounterWidgetService small").startsWith("ok "), "show small container");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Type 2 187x72"), "small container size");
+
+      // RefusedWidgetService (DrawTextOnCircle = op 57)
+      check(vm.framework.command("tile show .RefusedWidgetService large").startsWith("ok "), "show RefusedWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("tile status").contains("Remote Compose operation 57"), "RefusedWidget op 57 error");
+      check(vm.framework.command("nodes").contains("Tile error:"), "RefusedWidget Tile error node");
+      expect("ok", vm.framework.command("tile remove"));
+    }
+  }
+
+  private static void testWffFormatFacePixels() throws Exception {
+    if (!java.nio.file.Files.isRegularFile(FORMATFACE_APK)) return;
+    Apk apk = Apk.read(VIEW_APK);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    try (Database db = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.framework.manifest = apk.manifest();
+      vm.resources.configure(VIEW_APK, apk.index(), "en-US");
+      DisplayControls.device(vm.framework, "watch");
+      vm.framework.launcher.enable();
+      vm.framework.application(apk.manifest().application());
+      vm.framework.launcher.startAtHome();
+      vm.framework.tick();
+
+      check(vm.framework.command("watchface show " + FORMATFACE_APK.toAbsolutePath()).startsWith("ok "), "show WFF APK");
+      BufferedImage wffImg = vm.framework.render();
+      int wffBg = wffImg.getRGB(40, 40) & 0xFFFFFF;
+      Scratch.done(wffImg);
+      expect(0x000040, wffBg);
+
+      expect("ok", vm.framework.command("watchface ambient on"));
+      BufferedImage ambImg = vm.framework.render();
+      int ambBg = ambImg.getRGB(40, 40) & 0xFFFFFF;
+      Scratch.done(ambImg);
+      expect(0x000000, ambBg);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     testDisabledWithoutFlag();
     testWearLauncherLifecycleAndNavigation();
     testWearTilesAndWatchFaces();
     testWearNotificationsAndInlineReply();
     testPhoneHomeAndShortcuts();
+    testPlainFaceCanvasPixels();
+    testNativeGlanceWearWidgets();
+    testWffFormatFacePixels();
     System.out.println("LauncherTest: ok");
   }
 }

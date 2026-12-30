@@ -20,6 +20,14 @@ public final class TilesManager {
     added = tiles;
   }
 
+  public static void setActive(List<TileInstance> tiles) {
+    final List<TileInstance> copy = tiles == null ? List.<TileInstance>of() : List.copyOf(tiles);
+    added = new Supplier<List<TileInstance>>() {
+      @Override
+      public List<TileInstance> get() { return copy; }
+    };
+  }
+
   public void getActiveTiles(Executor executor, OutcomeReceiver<List<TileInstance>, Exception> receiver) {
     List<TileInstance> tiles = added.get();
     executor.execute(() -> receiver.onResult(tiles));
