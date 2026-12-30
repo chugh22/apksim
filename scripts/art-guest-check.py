@@ -53,7 +53,52 @@ def run_group(command, cwd, env, name, methods, declared=False, flags=(), networ
     print(f"{name}: {len(passed)} passed", flush=True)
 
 
+def webview_files(check):
+    check("WebView local files and providers", {
+        "WebViewFilesTest": "aPageFromAssetsHasItsParts linksReloadAndBackStayAmongAssets "
+                            "aTextWithTheAddressOfAssetsHasThem whatIsNotThereIsAnError "
+                            "filesAreForAnAppThatAllowsThem contentIsTheProviders aProvidersVideoPlays "
+                            "aLargeFileArrivesWholeAndIsLetGo otherPagesHaveNoFiles",
+    }, flags=("--webview", "offline", "-e", "webview", "true"))
+
+
+def webview_navigation(check):
+    check("WebView navigation (callbacks and history)", {
+        "WebViewNavigationTest": "callbacksComeInChromiumsOrder "
+                                 "theAppIsAskedAsAndroidAsks "
+                                 "aPlaceInAPageFromMemoryIsNotAsked aFrameIsAskedForOnlyWhereItIsNoWebAddress "
+                                 "aNavigationTheAppTakesLeavesThePageAsItWas backWithoutANetwork "
+                                 "theAppLoadsFromWithinTheQuestion",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (lifecycle and stopped loads)", {
+        "WebViewNavigationTest": "aViewThatGoesAnswersWhatIsOpen aViewThatIsForgottenAnswersWhatIsOpen "
+                                 "aPageThatChangesItsMindSettles aPageThatIsRefusedAnAddressWhileItLoadsSettles "
+                                 "theAppGoesToAPlaceInThePage aStoppedLoadIsThereOrIsNot",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    # A group's tests share one --timeout, which all of these together exceed: hence three groups, the two long
+    # loops of loads apart.
+    check("WebView navigation (load races)", {
+        "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
+                                 "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
+                                 "aPagesOwnReloadOfWhatTheAppLoadedIsAsked",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (a load as another ends)", {
+        "WebViewNavigationTest": "aLoadAsAnotherEndsIsStillTheAppsOwn",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (error pages)", {
+        "WebViewNavigationTest": "aFailedLoadHasAnErrorPage theAppsOwnErrorPageStays "
+                                 "aFallbackThatAlsoFailsHasItsOwnErrorPage "
+                                 "returningFromAnErrorRestoresTheTitleToTheApp "
+                                 "aViewDestroyedInAFailedLoadIsSilent aRestoredErrorPageHasItsTitleSaid "
+                                 "theErrorPageIsNamedInTheAppsLanguage",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+
+
 def suite(args, check):
+    if getattr(args, "webview_callbacks_only", False):
+        webview_files(check)
+        webview_navigation(check)
+        return
     check("Rendering and input", {
         "ComposeEspressoIdleTest": "espressoWaitsForAComposeAnimation",
         "FrameOrderTest": "aTextSetInOneStepIsLaidOutBeforeItsEffectRuns aViewIsDrawnBeforeAMessageItsFramePosted "
@@ -692,12 +737,7 @@ def suite(args, check):
                                "anAccessibilityClickActivatesThePage actionsReachThePage uiAutomatorFindsAndTaps "
                                "aNodeOfThePageBeforeIsNoneOfThisOne",
         }, flags=("--webview", "offline", "-e", "webview", "true"))
-        check("WebView local files and providers", {
-            "WebViewFilesTest": "aPageFromAssetsHasItsParts linksReloadAndBackStayAmongAssets "
-                                "aTextWithTheAddressOfAssetsHasThem whatIsNotThereIsAnError "
-                                "filesAreForAnAppThatAllowsThem contentIsTheProviders aProvidersVideoPlays "
-                                "aLargeFileArrivesWholeAndIsLetGo otherPagesHaveNoFiles",
-        }, flags=("--webview", "offline", "-e", "webview", "true"))
+        webview_files(check)
         check("WebView request interception", {
             "WebViewInterceptTest": "aPageAndItsPartsAreTheApps anAnswerWithNothingInItIsAnError "
                                     "whatIsLeftAloneFailsOnce oneSlowAnswerHoldsUpNoOther anAnswerCanBeAStream "
@@ -733,35 +773,7 @@ def suite(args, check):
                                 "aSelectIsADialog aTapIsDrawnOnceItIsSettled aTapIsDrawnInThePageAfterOneThatEnded "
                                 "aPageThatNeverAnswersHoldsNobodyUp",
         }, flags=("--webview", "offline", "--soft-keyboard", "-e", "webview", "true"))
-        check("WebView navigation (callbacks and history)", {
-            "WebViewNavigationTest": "callbacksComeInChromiumsOrder "
-                                     "theAppIsAskedAsAndroidAsks "
-                                     "aPlaceInAPageFromMemoryIsNotAsked aFrameIsAskedForOnlyWhereItIsNoWebAddress "
-                                     "aNavigationTheAppTakesLeavesThePageAsItWas backWithoutANetwork "
-                                     "theAppLoadsFromWithinTheQuestion",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (lifecycle and stopped loads)", {
-            "WebViewNavigationTest": "aViewThatGoesAnswersWhatIsOpen aViewThatIsForgottenAnswersWhatIsOpen "
-                                     "aPageThatChangesItsMindSettles aPageThatIsRefusedAnAddressWhileItLoadsSettles "
-                                     "theAppGoesToAPlaceInThePage aStoppedLoadIsThereOrIsNot",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        # A group's tests share one --timeout, which all of these together exceed: hence three groups, the two long
-        # loops of loads apart.
-        check("WebView navigation (load races)", {
-            "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
-                                     "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
-                                     "aPagesOwnReloadOfWhatTheAppLoadedIsAsked",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (a load as another ends)", {
-            "WebViewNavigationTest": "aLoadAsAnotherEndsIsStillTheAppsOwn",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (error pages)", {
-            "WebViewNavigationTest": "aFailedLoadHasAnErrorPage theAppsOwnErrorPageStays "
-                                     "aFallbackThatAlsoFailsHasItsOwnErrorPage "
-                                     "returningFromAnErrorRestoresTheTitleToTheApp "
-                                     "aViewDestroyedInAFailedLoadIsSilent aRestoredErrorPageHasItsTitleSaid "
-                                     "theErrorPageIsNamedInTheAppsLanguage",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
+        webview_navigation(check)
     if getattr(args, "online_webview", False):
         check("WebView localhost", {
             "WebViewLocalhostTest": "aPageAndItsPartsAreTheApps backAndForward whatIsPostedCanBeAnswered "
@@ -813,6 +825,8 @@ if __name__ == "__main__":
     parser.add_argument("--descriptors", action="store_true", help="exercise guest Java and translated ARM64 file ownership")
     parser.add_argument("--graphics", action="store_true", help="translate the trusted sample's ARM64 GLES library")
     parser.add_argument("--webview", action="store_true", help="exercise local pages using the offline macOS adapter")
+    parser.add_argument("--webview-callbacks-only", action="store_true",
+                        help="run just the file and navigation callback groups on macOS")
     parser.add_argument("--online-webview", action="store_true", help="exercise online localhost WebView pages on macOS")
     parser.add_argument("--art-install", type=Path, metavar="DIR", help="run the installed macOS release in a fresh home")
     args = parser.parse_args()
