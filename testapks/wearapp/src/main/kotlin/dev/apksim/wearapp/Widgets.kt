@@ -169,3 +169,48 @@ class CounterWidgetReceiver : BroadcastReceiver() {
 class CounterWidgetService : GlanceWearWidgetService() {
   override val widget: GlanceWearWidget = CounterWidget()
 }
+
+/** Whole-card clickable container with dark text on a light card, then no background on update. */
+class CardWidget : GlanceWearWidget() {
+  override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
+    val label = "Card $count"
+    val bg: @RemoteComposable @Composable () -> Unit = if (count == 0) {
+      { RemoteBox(RemoteModifier.fillMaxSize().background(Color(0xFFF0F0F0).rc)) }
+    } else {
+      {}
+    }
+    return WearWidgetDocument(background = bg) {
+      RemoteColumn(
+        RemoteModifier.fillMaxSize().clickable(rememberPendingIntentAction { ctx ->
+          PendingIntent.getBroadcast(ctx, 1, Intent(ctx, CardWidgetReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+        }),
+        horizontalAlignment = RemoteAlignment.CenterHorizontally,
+      ) {
+        RemoteText(label.rs, color = Color(0xFF102030).rc, fontSize = 14.rsp, maxLines = 1)
+      }
+    }
+  }
+
+  companion object {
+    @Volatile var count = 0
+  }
+}
+
+class CardWidgetReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    CardWidget.count++
+    val pending = goAsync()
+    MainScope().launch {
+      try {
+        CardWidget().triggerUpdateAll(context)
+      } finally {
+        pending.finish()
+      }
+    }
+  }
+}
+
+@AssociateWithGlanceWearWidget(CardWidget::class)
+class CardWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = CardWidget()
+}

@@ -9,7 +9,9 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,8 +25,12 @@ import java.util.concurrent.TimeUnit;
  * Speaks {@code IWearWidgetProvider} / {@code IWearWidgetCallback} / {@code IWearWidgetUpdateRequester} /
  * {@code IExecutionCallback} directly to the guest {@code GlanceWearWidgetService}, inflates the returned
  * Remote Compose document via {@code RemoteComposeBuffer}, rejects disallowed profile operations such as
- * {@code DrawTextOnCircle}, renders the container background and text onto the watch canvas, and dispatches
- * {@code SendPendingIntent} click actions.
+ * {@code DrawTextOnCircle}, renders the container background and text (with document colors) onto the watch
+ * canvas, and dispatches {@code SendPendingIntent} click actions on both text nodes and clickable containers.
+ *
+ * <p>Limitation: text lines are laid out as equal-height centered rows inside the container bounds rather than
+ * running full Remote Compose constraint layout; complex draw/layout documents still use the plugin renderer
+ * when installed.
  */
 final class ArtWearWidgets {
   static final String ACTION_WIDGET = "androidx.glance.wear.action.BIND_WIDGET_PROVIDER";
@@ -65,8 +71,10 @@ final class ArtWearWidgets {
   private static final String RC_HOST_ACTION = "Landroidx/compose/remote/core/operations/layout/modifiers/HostNamedActionOperation;";
   private static final String RC_TEXT_LAYOUT = "Landroidx/compose/remote/core/operations/layout/managers/TextLayout;";
   private static final String RC_CORE_TEXT = "Landroidx/compose/remote/core/operations/layout/managers/CoreText;";
+  private static final String RC_TEXT_STYLE = "Landroidx/compose/remote/core/operations/layout/managers/TextStyle;";
   private static final String RC_CONTAINER_END = "Landroidx/compose/remote/core/operations/layout/ContainerEnd;";
   private static final String RC_DRAW_TEXT_CIRCLE = "Landroidx/compose/remote/core/operations/DrawTextOnCircle;";
+  private static final Color DEFAULT_BG = new Color(0x202124);
 
   private static final int TX_INTERFACE_VERSION = 16777215;
   private static final int TX_CB_UPDATE_CONTENT = 1;
@@ -203,12 +211,27 @@ final class ArtWearWidgets {
 
   private static final class WidgetLine {
     final String text;
-    final String pendingIntentKey;
+    String pendingIntentKey;
+    final Color textColor;
     int x1, y1, x2, y2;
 
-    WidgetLine(String text, String pendingIntentKey) {
+    WidgetLine(String text, String pendingIntentKey, Color textColor) {
       this.text = text;
       this.pendingIntentKey = pendingIntentKey;
+      this.textColor = textColor != null ? textColor : Color.WHITE;
+    }
+  }
+
+  private static final class ComponentFrame {
+    final String type;
+    final int lineIdx;
+    final int firstChildLine;
+    String pendingIntentKey;
+
+    ComponentFrame(String type, int lineIdx, int firstChildLine) {
+      this.type = type;
+      this.lineIdx = lineIdx;
+      this.firstChildLine = firstChildLine;
     }
   }
 
@@ -228,7 +251,8 @@ final class ArtWearWidgets {
     private boolean bound, closed, waiting;
     private int requests, answers;
     private String error;
-    private Color bgColor = new Color(0x202124);
+    private Color bgColor = DEFAULT_BG;
+    private String containerPendingIntentKey;
     private Obj pendingIntentsBundle;
     private final List<WidgetLine> lines = new ArrayList<>();
     private final Services.Listener listener;
@@ -254,7 +278,7 @@ final class ArtWearWidgets {
 
     int resolvedContainer() { return container < 0 ? 1 : container; }
 
-    boolean hasRenderedContent() { return error == null && !lines.isEmpty(); }
+    boolean hasRenderedContent() { return error == null && (!lines.isEmpty() || containerPendingIntentKey != null); }
 
     void start() {
       if (container < 0) {
@@ -425,6 +449,8 @@ final class ArtWearWidgets {
       answers++;
       error = null;
       lines.clear();
+      bgColor = DEFAULT_BG;
+      containerPendingIntentKey = null;
       pendingIntentsBundle = null;
       if (extras != null) {
         Object sub = vm.call(extras, "getBundle", "(Ljava/lang/String;)Landroid/os/Bundle;", "pending_intents");
@@ -467,6 +493,7 @@ final class ArtWearWidgets {
       Map<Integer, String> texts = new HashMap<>();
       Map<Integer, Integer> ints = new HashMap<>();
       Map<Integer, Integer> colors = new HashMap<>();
+      Map<Integer, Integer> styleColors = new HashMap<>();
       for (Obj op : ops) {
         String t = op.type;
         if (RC_DRAW_TEXT_CIRCLE.equals(t)) {
@@ -486,12 +513,19 @@ final class ArtWearWidgets {
           if (cid >= 0) colors.put(cid, argb);
         }
       }
+      for (Obj op : ops) {
+        if (RC_TEXT_STYLE.equals(op.type)) {
+          int sid = intField(op, RC_TEXT_STYLE, "mId", -1);
+          Integer c = resolveTextStyleColor(op, colors);
+          if (sid >= 0 && c != null) styleColors.put(sid, c);
+        }
+      }
 
-      // Pass 2: walk operations in order; extract background color, text lines, and click actions attached to text nodes.
+      // Pass 2: walk operations in order with a component stack; extract background color, text lines with
+      // document text colors, and click actions on both text nodes and enclosing clickable containers.
       Color foundBg = null;
-      int currentTextIdx = -1;
-      int textDepth = -1;
-      int depth = 0;
+      Deque<ComponentFrame> stack = new ArrayDeque<>();
+      stack.push(new ComponentFrame("<root>", -1, 0));
       for (Obj op : ops) {
         String t = op.type;
         if (RC_BG_MOD.equals(t) && foundBg == null) {
@@ -500,33 +534,105 @@ final class ArtWearWidgets {
         } else if (RC_TEXT_LAYOUT.equals(t) || RC_CORE_TEXT.equals(t)) {
           int tid = intField(op, t, "mTextId", -1);
           String txt = texts.getOrDefault(tid, "");
+          int lineIdx = -1;
           if (!txt.isEmpty()) {
-            lines.add(new WidgetLine(txt, null));
-            currentTextIdx = lines.size() - 1;
-            textDepth = depth;
+            Color textColor = extractTextColor(op, t, colors, styleColors);
+            String inheritedClick = nearestClickKey(stack);
+            lines.add(new WidgetLine(txt, inheritedClick, textColor));
+            lineIdx = lines.size() - 1;
           }
-          depth++;
+          stack.push(new ComponentFrame(t, lineIdx, lines.size()));
         } else if (RC_HOST_ACTION.equals(t)) {
           int actionNameId = intField(op, RC_HOST_ACTION, "mTextId", -1);
           int valueId = intField(op, RC_HOST_ACTION, "mValueId", -1);
           String actionName = texts.getOrDefault(actionNameId, "");
-          if ("SendPendingIntent".equals(actionName) && currentTextIdx >= 0) {
+          if ("SendPendingIntent".equals(actionName)) {
             Integer keyVal = ints.get(valueId);
             String key = keyVal != null ? String.valueOf(keyVal) : String.valueOf(valueId);
-            WidgetLine prev = lines.get(currentTextIdx);
-            lines.set(currentTextIdx, new WidgetLine(prev.text, key));
+            ComponentFrame owner = nearestComponentFrame(stack);
+            if (owner != null) {
+              owner.pendingIntentKey = key;
+              if (owner.lineIdx >= 0) {
+                lines.get(owner.lineIdx).pendingIntentKey = key;
+              } else {
+                if (containerPendingIntentKey == null) containerPendingIntentKey = key;
+                for (int i = owner.firstChildLine; i < lines.size(); i++) {
+                  if (lines.get(i).pendingIntentKey == null) lines.get(i).pendingIntentKey = key;
+                }
+              }
+            }
           }
         } else if (RC_CONTAINER_END.equals(t)) {
-          if (depth > 0) depth--;
-          if (depth <= textDepth) {
-            currentTextIdx = -1;
-            textDepth = -1;
-          }
+          if (stack.size() > 1) stack.pop();
         } else if (isContainerOp(t)) {
-          depth++;
+          stack.push(new ComponentFrame(t, -1, lines.size()));
         }
       }
       if (foundBg != null) bgColor = foundBg;
+    }
+
+    private static ComponentFrame nearestComponentFrame(Deque<ComponentFrame> stack) {
+      for (ComponentFrame f : stack) {
+        if (!RC_CLICK_MOD.equals(f.type)) return f;
+      }
+      return null;
+    }
+
+    private static String nearestClickKey(Deque<ComponentFrame> stack) {
+      for (ComponentFrame f : stack) {
+        if (f.pendingIntentKey != null) return f.pendingIntentKey;
+      }
+      return null;
+    }
+
+    private Integer resolveTextStyleColor(Obj styleOp, Map<Integer, Integer> colors) {
+      Integer cid = boxedIntField(styleOp, RC_TEXT_STYLE, "mColorId");
+      if (cid != null && colors.containsKey(cid)) return colors.get(cid);
+      Integer c = boxedIntField(styleOp, RC_TEXT_STYLE, "mColor");
+      return c != null && (c >>> 24) != 0 ? c : null;
+    }
+
+    private Color extractTextColor(Obj op, String owner, Map<Integer, Integer> colors, Map<Integer, Integer> styleColors) {
+      boolean dynamic = boolField(op, owner, "mIsDynamicColorEnabled");
+      if (dynamic) {
+        int cid = RC_CORE_TEXT.equals(owner)
+            ? intField(op, owner, "mColorId", -1)
+            : intField(op, owner, "mColor", -1);
+        Integer argb = colors.get(cid);
+        if (argb != null) return new Color(argb, true);
+      }
+      if (RC_CORE_TEXT.equals(owner)) {
+        int styleId = intField(op, owner, "mTextStyleId", -1);
+        Integer argb = styleColors.get(styleId);
+        if (argb != null) return new Color(argb, true);
+      }
+      int c = intField(op, owner, "mColor", 0);
+      if ((c >>> 24) != 0) return new Color(c, true);
+      int cv = intField(op, owner, "mColorValue", 0);
+      if ((cv >>> 24) != 0) return new Color(cv, true);
+      return Color.WHITE;
+    }
+
+    private boolean boolField(Obj obj, String owner, String name) {
+      try {
+        Object v = vm.get(DexFile.fieldRef(owner, "Z", name), obj);
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Integer i) return i != 0;
+        return false;
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }
+
+    private Integer boxedIntField(Obj obj, String owner, String name) {
+      try {
+        Object v = vm.get(DexFile.fieldRef(owner, "Ljava/lang/Integer;", name), obj);
+        if (v instanceof Integer i) return i;
+        if (v instanceof Obj o) return (Integer) vm.call(o, "intValue", "()I");
+        return null;
+      } catch (RuntimeException e) {
+        return null;
+      }
     }
 
     private boolean isContainerOp(String t) {
@@ -598,7 +704,7 @@ final class ArtWearWidgets {
             "Tile error: " + error, "Tile error", false, false, false, false, null, null));
         return;
       }
-      if (lines.isEmpty()) {
+      if (lines.isEmpty() && containerPendingIntentKey == null) {
         String label = waiting ? "Loading widget..." : serviceName;
         items.add(new ArtLauncher.Item(dpPad, h / 2 - dp(20), w - dpPad, h / 2 + dp(20),
             label, serviceName, false, false, false, false, null, null));
@@ -610,6 +716,12 @@ final class ArtWearWidgets {
         Runnable tap = clickable ? () -> onClick(line.pendingIntentKey) : null;
         items.add(new ArtLauncher.Item(line.x1, line.y1, line.x2, line.y2,
             line.text, line.text, clickable, false, false, false, tap, null));
+      }
+      if (containerPendingIntentKey != null) {
+        int[] rect = containerRect(w, h);
+        String key = containerPendingIntentKey;
+        items.add(new ArtLauncher.Item(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3],
+            "", serviceName, true, false, false, false, () -> onClick(key), null));
       }
     }
 
@@ -658,11 +770,11 @@ final class ArtWearWidgets {
         g.setColor(bgColor);
         g.fill(new RoundRectangle2D.Float(rect[0], rect[1], rect[2], rect[3], arc, arc));
 
-        g.setColor(Color.WHITE);
         int fontSize = Math.max(11, Math.round(12 * fw.dpi / 160f));
         g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, fontSize));
         FontMetrics fm = g.getFontMetrics();
         for (WidgetLine line : lines) {
+          g.setColor(line.textColor);
           int tx = line.x1 + ((line.x2 - line.x1) - fm.stringWidth(line.text)) / 2;
           int ty = line.y1 + ((line.y2 - line.y1) + fm.getAscent() - fm.getDescent()) / 2;
           g.drawString(line.text, tx, ty);

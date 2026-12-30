@@ -45,9 +45,14 @@ public abstract class WallpaperService extends Service {
 
   /** Called by ART host launcher to attach a host-managed {@link SurfaceHolder} to a new engine. */
   public Engine createAttachedEngine(SurfaceHolder holder, int width, int height) {
+    return createAttachedEngine(holder, width, height, true);
+  }
+
+  /** Called by ART host launcher to attach a host-managed {@link SurfaceHolder} with the host's current visibility. */
+  public Engine createAttachedEngine(SurfaceHolder holder, int width, int height, boolean visible) {
     Engine engine = onCreateEngine();
     if (engine == null) return null;
-    engine.attachToSurface(holder, width, height);
+    engine.attachToSurface(holder, width, height, visible);
     return engine;
   }
 
@@ -138,6 +143,10 @@ public abstract class WallpaperService extends Service {
 
     /** Host-driven lifecycle entry points used by ART's {@code ArtWearWatchFaces}. */
     public void attachToSurface(SurfaceHolder holder, int width, int height) {
+      attachToSurface(holder, width, height, true);
+    }
+
+    public void attachToSurface(SurfaceHolder holder, int width, int height, boolean visible) {
       this.surfaceHolder = holder;
       onCreate(holder);
       if (!surfaceCreated) {
@@ -146,7 +155,7 @@ public abstract class WallpaperService extends Service {
       }
       onSurfaceChanged(holder, 1 /* RGBA_8888 */, width, height);
       onSurfaceRedrawNeeded(holder);
-      setHostVisible(true);
+      setHostVisible(visible);
     }
 
     public void setHostVisible(boolean v) {

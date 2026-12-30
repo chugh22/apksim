@@ -499,6 +499,40 @@ public final class LauncherTest {
         return box == 0xFFFFFF;
       }, "PlainFace complication box white pixel");
 
+      // System complication refresh (time advances after clockOffset bump) and ranged battery type
+      vm.clockOffset = Instant.parse("2030-03-04T09:41:00Z").toEpochMilli() - System.currentTimeMillis();
+      check(vm.framework.command("watchface set 100 time").startsWith("ok "), "set slot 100 time");
+      String t0 = vm.framework.command("watchface status");
+      vm.clockOffset += 60_000L;
+      waitUntil(vm.framework, 3000, () -> !vm.framework.command("watchface status").equals(t0), "system time complication refresh");
+      check(vm.framework.command("watchface set 101 battery RANGED_VALUE").startsWith("ok "), "set slot 101 battery RANGED_VALUE");
+
+      // Off-screen restart (ambient burnin while on Apps) must not mark the restarted engine visible until returning to face
+      expect("ok", vm.framework.command("launcher apps"));
+      expect("apps", vm.framework.command("launcher"));
+      expect("ok", vm.framework.command("watchface ambient on burnin"));
+      waitUntil(vm.framework, 5000, () -> vm.framework.command("watchface status").contains("ambient burnin"), "off-screen restart");
+      expect("apps", vm.framework.command("launcher"));
+      expect("ok", vm.framework.command("launcher face"));
+      expect("face", vm.framework.command("launcher"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int bar = img.getRGB(227, 90) & 0xFFFFFF;
+        Scratch.done(img);
+        return bar == 0xFFFFFF;
+      }, "PlainFace burn-in bar visible after returning to face");
+
+      // Style set immediately while face is loading must not be lost
+      expect("ok", vm.framework.command("watchface remove"));
+      expect("ok", vm.framework.command("watchface show .PlainFace"));
+      expect("ok", vm.framework.command("watchface style color=green"));
+      waitUntil(vm.framework, 5000, () -> {
+        BufferedImage img = vm.framework.render();
+        int c = img.getRGB(40, 40) & 0xFFFFFF;
+        Scratch.done(img);
+        return c == 0x004000;
+      }, "PlainFace style set while loading must apply");
+
       expect("ok", vm.framework.command("watchface remove"));
     }
   }
@@ -537,6 +571,31 @@ public final class LauncherTest {
       // Small container
       check(vm.framework.command("tile show .CounterWidgetService small").startsWith("ok "), "show small container");
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Type 2 187x72"), "small container size");
+
+      // Whole-card clickable container + dark text on light background + background reset on update
+      check(vm.framework.command("tile show .CardWidgetService").startsWith("ok "), "show CardWidgetService");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 0"), "CardWidget Card 0");
+      BufferedImage lightCard = vm.framework.render();
+      int lightBg = lightCard.getRGB(80, 227) & 0xFFFFFF;
+      boolean hasDarkText = false;
+      for (int y = 200; y <= 254 && !hasDarkText; y++) {
+        for (int x = 160; x <= 294; x++) {
+          int rgb = lightCard.getRGB(x, y) & 0xFFFFFF;
+          int r = (rgb >>> 16) & 0xFF, g = (rgb >>> 8) & 0xFF, b = rgb & 0xFF;
+          if (r < 0x80 && g < 0x80 && b < 0x80) { hasDarkText = true; break; }
+        }
+      }
+      Scratch.done(lightCard);
+      expect(0xF0F0F0, lightBg);
+      check(hasDarkText, "CardWidget dark text pixels must be drawn on light background");
+
+      // Tap whole-card clickable container -> updates to Card 1 and resets background to default 0x202124
+      check(vm.framework.command("tap-text Card 0").startsWith("tapped "), "tap whole-card Card 0");
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "CardWidget Card 1");
+      BufferedImage resetCard = vm.framework.render();
+      int resetBg = resetCard.getRGB(80, 227) & 0xFFFFFF;
+      Scratch.done(resetCard);
+      expect(0x202124, resetBg);
 
       // RefusedWidgetService (DrawTextOnCircle = op 57)
       check(vm.framework.command("tile show .RefusedWidgetService large").startsWith("ok "), "show RefusedWidgetService");

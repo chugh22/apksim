@@ -98,6 +98,9 @@ final class ArtWearWatchFaces {
   private int tapCount;
   private int generation;
   private int styleSeq;
+  private int styleVersion;
+  private boolean systemRefreshScheduled;
+  private final Map<String, String> lastSystemValues = new LinkedHashMap<>();
   private String instanceId = "apksim-face";
   private GuestSurface faceSurface;
   private volatile BufferedImage canvasFrame;
@@ -305,6 +308,7 @@ final class ArtWearWatchFaces {
           return "error: unknown option " + v + " for " + k;
         }
         styles.put(k, v);
+        styleVersion++;
         pushStyleUpdate();
         fw.dirty = true;
         return "ok";
@@ -381,18 +385,24 @@ final class ArtWearWatchFaces {
   }
 
   private void requestInteractiveWatchFace(int gen, String serviceName, Obj controlBinder) {
+    final boolean reqLowBit = lowBit;
+    final boolean reqBurnIn = burnIn;
+    final boolean reqAmbient = ambient;
+    final String reqInstanceId = instanceId;
+    final int sentStyleVersion = styleVersion;
+    final Map<String, String> initialStyles = new LinkedHashMap<>(styles);
     calls.execute(() -> {
       if (gen != generation) return;
       try {
         Obj control = (Obj) vm.callStatic(I_CONTROL_STUB, "asInterface", "(Landroid/os/IBinder;)" + I_CONTROL, controlBinder);
         Obj device = vm.construct(DEVICE_CONFIG_TYPE, "(ZZJJ)V",
-            lowBit ? 1 : 0, burnIn ? 1 : 0, 36_600_000L, 36_600_000L);
-        Obj uiState = vm.construct(WATCH_UI_STATE_TYPE, "(ZI)V", ambient ? 1 : 0, FILTER_ALL);
-        Obj styleWire = buildUserStyleWireFormat();
+            reqLowBit ? 1 : 0, reqBurnIn ? 1 : 0, 36_600_000L, 36_600_000L);
+        Obj uiState = vm.construct(WATCH_UI_STATE_TYPE, "(ZI)V", reqAmbient ? 1 : 0, FILTER_ALL);
+        Obj styleWire = buildUserStyleWireFormat(initialStyles);
         Obj emptyList = vm.construct("Ljava/util/ArrayList;", "()V");
         Obj params = vm.construct(PARAMS_TYPE,
             "(Ljava/lang/String;" + DEVICE_CONFIG_TYPE + WATCH_UI_STATE_TYPE + USER_STYLE_WIRE_TYPE + "Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)V",
-            instanceId, device, uiState, styleWire, emptyList, null, null);
+            reqInstanceId, device, uiState, styleWire, emptyList, null, null);
         Obj pendingHost = Binders.host(vm, I_PENDING_DESC, (code, data, reply, flags) -> {
           if (code == PENDING_TX_API_VERSION) {
             if (reply != null) {
@@ -406,7 +416,7 @@ final class ArtWearWatchFaces {
             Obj madeBinder = (Obj) vm.call(data, "readStrongBinder", "()Landroid/os/IBinder;");
             if (reply != null) vm.call(reply, "writeNoException", "()V");
             if (madeBinder != null) {
-              calls.execute(() -> onInteractiveCreated(gen, madeBinder));
+              calls.execute(() -> onInteractiveCreated(gen, madeBinder, sentStyleVersion));
             }
             return true;
           }
@@ -422,7 +432,7 @@ final class ArtWearWatchFaces {
         Object there = vm.call(control, "getOrCreateInteractiveWatchFace",
             "(" + PARAMS_TYPE + I_PENDING + ")" + I_INTERACTIVE, params, pending);
         if (there instanceof Obj made) {
-          onInteractiveCreated(gen, made);
+          onInteractiveCreated(gen, made, sentStyleVersion);
         } else {
           fw.loopers.postMain(() -> attachWallpaperEngine(gen, serviceName));
         }
@@ -446,9 +456,10 @@ final class ArtWearWatchFaces {
         try {
           Obj svc = (Obj) vm.call(b, "service", "()Landroid/service/wallpaper/WallpaperService;");
           if (svc != null && faceSurface != null) {
+            boolean hostVisible = visible && (!fw.launcher.enabled() || (fw.launcher.isShown() && ArtLauncher.FACE.equals(fw.launcher.screen())));
             wallpaperEngine = (Obj) vm.call(svc, "createAttachedEngine",
-                "(Landroid/view/SurfaceHolder;II)Landroid/service/wallpaper/WallpaperService$Engine;",
-                faceSurface.holder, fw.width, fw.height);
+                "(Landroid/view/SurfaceHolder;IIZ)Landroid/service/wallpaper/WallpaperService$Engine;",
+                faceSurface.holder, fw.width, fw.height, hostVisible ? 1 : 0);
           }
         } catch (RuntimeException e) {
           controlError = e.getMessage();
@@ -463,7 +474,7 @@ final class ArtWearWatchFaces {
     bound = Services.of(vm).bindLocal(intent, serviceListener, 1, null);
   }
 
-  private void onInteractiveCreated(int gen, Obj madeOrBinder) {
+  private void onInteractiveCreated(int gen, Obj madeOrBinder, int sentStyleVersion) {
     Obj face = madeOrBinder;
     if (!vm.hasMethod(face, "setWatchUiState", "(" + WATCH_UI_STATE_TYPE + ")V")) {
       face = (Obj) vm.callStatic(I_INTERACTIVE_STUB, "asInterface", "(Landroid/os/IBinder;)" + I_INTERACTIVE, madeOrBinder);
@@ -475,8 +486,12 @@ final class ArtWearWatchFaces {
     interactiveFace = face;
     fw.loopers.postMain(() -> {
       if (gen != generation) return;
+      if (styleVersion != sentStyleVersion) {
+        pushStyleUpdate();
+      }
       pushAmbientState();
       pushComplicationData();
+      scheduleSystemComplicationRefresh(gen);
       fw.dirty = true;
     });
   }
@@ -541,6 +556,32 @@ final class ArtWearWatchFaces {
     });
   }
 
+  private void scheduleSystemComplicationRefresh(int gen) {
+    if (systemRefreshScheduled || gen != generation || interactiveFace == null) return;
+    boolean hasSystem = slots.values().stream().anyMatch(s -> s.system != null);
+    if (!hasSystem) return;
+    systemRefreshScheduled = true;
+    fw.loopers.postMain(() -> {
+      systemRefreshScheduled = false;
+      if (gen != generation || interactiveFace == null) return;
+      ArtWearComplications comps = ArtWearComplications.of(vm);
+      boolean changed = false;
+      for (var e : slots.entrySet()) {
+        if (e.getValue().system == null) continue;
+        String val = e.getValue().text(comps);
+        if (!val.equals(lastSystemValues.get(e.getKey()))) {
+          lastSystemValues.put(e.getKey(), val);
+          changed = true;
+        }
+      }
+      if (changed) {
+        pushComplicationData();
+        fw.dirty = true;
+      }
+      scheduleSystemComplicationRefresh(gen);
+    }, 1000);
+  }
+
   private Obj buildComplicationData(SlotBinding binding, ArtWearComplications comps) {
     try {
       if (binding.active != null) {
@@ -553,16 +594,38 @@ final class ArtWearWatchFaces {
             vm.call(p, "setDataPosition", "(I)V", 0);
             DexClass compCls = vm.definition(COMP_DATA_TYPE);
             Obj creator = compCls != null ? (Obj) compCls.staticValue("CREATOR") : null;
-            if (creator == null) return null;
-            return (Obj) vm.call(creator, "createFromParcel", "(" + Parcels.TYPE + ")Ljava/lang/Object;", p);
+            if (creator != null) {
+              return (Obj) vm.call(creator, "createFromParcel", "(" + Parcels.TYPE + ")Ljava/lang/Object;", p);
+            }
           } finally {
             vm.call(p, "recycle", "()V");
           }
         }
+        // Provider has no data yet or returned null/no-data: send TYPE_NO_DATA so the face clears any stale value.
+        Obj emptyBuilder = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 10 /* TYPE_NO_DATA */);
+        return (Obj) vm.call(emptyBuilder, "build", "()" + COMP_DATA_TYPE);
       }
       String text = binding.text(comps);
-      if (text == null || text.isEmpty()) return null;
+      if (text == null || text.isEmpty()) {
+        Obj emptyBuilder = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 2 /* TYPE_EMPTY */);
+        return (Obj) vm.call(emptyBuilder, "build", "()" + COMP_DATA_TYPE);
+      }
+      String type = binding.type != null ? binding.type : "SHORT_TEXT";
       Obj ct = (Obj) vm.callStatic(COMP_TEXT_TYPE, "plainText", "(Ljava/lang/CharSequence;)" + COMP_TEXT_TYPE, text);
+      if ("RANGED_VALUE".equals(type)) {
+        Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 5 /* TYPE_RANGED_VALUE */);
+        float val = binding.system == ArtWearComplications.SystemSource.BATTERY ? 100f : 0f;
+        vm.call(b, "setMinValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(0f));
+        vm.call(b, "setMaxValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(100f));
+        vm.call(b, "setValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(val));
+        vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
+        return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
+      }
+      if ("LONG_TEXT".equals(type)) {
+        Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 4 /* TYPE_LONG_TEXT */);
+        vm.call(b, "setLongText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
+        return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
+      }
       Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 3 /* TYPE_SHORT_TEXT */);
       vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
       return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
@@ -774,7 +837,9 @@ final class ArtWearWatchFaces {
         return "error: " + source + " has no " + chosenType + "; it has " + String.join(", ", sys.types);
       }
       slots.put(slotId, new SlotBinding(source, chosenType, sys, null));
+      lastSystemValues.put(slotId, comps.systemValue(sys, chosenType));
       pushComplicationData();
+      scheduleSystemComplicationRefresh(generation);
       fw.dirty = true;
       return "ok " + slotId + "=" + source + " " + chosenType;
     }
@@ -786,6 +851,9 @@ final class ArtWearWatchFaces {
         fw.dirty = true;
       });
       slots.put(slotId, new SlotBinding(source, chosenType, null, act));
+      lastSystemValues.remove(slotId);
+      // Immediately clear any previous slot value while the new provider answers.
+      pushComplicationData();
       fw.dirty = true;
       return "ok " + slotId + "=" + source + " " + chosenType;
     } catch (IllegalArgumentException e) {
@@ -828,7 +896,9 @@ final class ArtWearWatchFaces {
     unbindService();
     for (SlotBinding sb : slots.values()) sb.end();
     slots.clear();
+    lastSystemValues.clear();
     styles.clear();
+    styleVersion++;
     pickedService = null;
     pickedWffApk = null;
     wffSpec = null;
