@@ -580,18 +580,13 @@ final class ArtWearWidgets {
       return null;
     }
 
-    /** True only for a root/card-wide container (at most one wrapper layout below it, with no prior text lines). */
+    /**
+     * Whether OWNER is the widget's outermost layout, whose click takes the whole card. Glance's document puts two boxes
+     * around it. The other frames on the stack (contents, component values) have no place of their own.
+     */
     private static boolean isCardWideContainer(Deque<ComponentFrame> stack, ComponentFrame owner) {
-      if (owner.firstChildLine > 0) return false;
-      boolean pastOwner = false;
-      int layoutAncestors = 0;
-      for (ComponentFrame f : stack) {
-        if (f == owner) { pastOwner = true; continue; }
-        if (!pastOwner) continue;
-        if ("<root>".equals(f.type) || RC_CLICK_MOD.equals(f.type) || f.type.contains("RootLayoutComponent")) continue;
-        layoutAncestors++;
-      }
-      return layoutAncestors <= 1;
+      long layouts = stack.stream().filter(f -> f != owner && f.type.contains("/layout/managers/")).count();
+      return layouts <= 2;
     }
 
     private static String nearestClickKey(Deque<ComponentFrame> stack) {

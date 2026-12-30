@@ -627,32 +627,63 @@ final class ArtWearWatchFaces {
         vm.call(b, "setRangedMinValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(0f));
         vm.call(b, "setRangedMaxValue", "(F)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.floatToRawIntBits(100f));
         vm.call(b, "setRangedValue", "(Ljava/lang/Float;)Landroid/support/wearable/complications/ComplicationData$Builder;", Float.valueOf(val));
+        setSystemIcon(b, binding.system, type);
         vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
         return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
       }
       if ("LONG_TEXT".equals(type)) {
         Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 4 /* TYPE_LONG_TEXT */);
+        setSystemIcon(b, binding.system, type);
         vm.call(b, "setLongText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
         return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
       }
       if ("ICON".equals(type)) {
-        Obj cfg = (Obj) vm.callStatic("Landroid/graphics/Bitmap$Config;", "valueOf",
-            "(Ljava/lang/String;)Landroid/graphics/Bitmap$Config;", "ARGB_8888");
-        Obj bmp = (Obj) vm.callStatic("Landroid/graphics/Bitmap;", "createBitmap",
-            "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", 24, 24, cfg);
-        Obj icon = (Obj) vm.callStatic("Landroid/graphics/drawable/Icon;", "createWithBitmap",
-            "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;", bmp);
         Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 6 /* TYPE_ICON */);
-        vm.call(b, "setIcon", "(Landroid/graphics/drawable/Icon;)Landroid/support/wearable/complications/ComplicationData$Builder;", icon);
+        setSystemIcon(b, binding.system, type);
         vm.call(b, "setContentDescription", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
         return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
       }
       Obj b = vm.construct("Landroid/support/wearable/complications/ComplicationData$Builder;", "(I)V", 3 /* TYPE_SHORT_TEXT */);
+      setSystemIcon(b, binding.system, type);
       vm.call(b, "setShortText", "(" + COMP_TEXT_TYPE + ")Landroid/support/wearable/complications/ComplicationData$Builder;", ct);
       return (Obj) vm.call(b, "build", "()" + COMP_DATA_TYPE);
-    } catch (RuntimeException ignored) {
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] complication data for the watch face failed: " + e);
       return null;
     }
+  }
+
+  /** The default engine's glyphs (WearSystemComplications), white on nothing: a watch face gives them its own colour. */
+  private static String glyph(ArtWearComplications.SystemSource source) {
+    return source == null ? null : switch (source) {
+      case BATTERY -> "M15.67,4H14V2h-4v2H8.33C7.6,4 7,4.6 7,5.33v15.33C7,21.4 7.6,22 8.33,22h7.33c0.74,0 1.34,-0.6 1.34,-1.33V5.33C17,4.6 16.4,4 15.67,4z";
+      case NOTIFICATIONS -> "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.89,2 2,2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z";
+      case HEART_RATE -> "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z";
+      case TIME -> "M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zM12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z";
+      case DATE, DAY_OF_WEEK, DAY_AND_DATE -> "M20,3h-1V1h-2v2H7V1H5v2H4C2.9,3 2,3.9 2,5v16c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V5C22,3.9 21.1,3 20,3zM20,21H4V8h16V21z";
+      case WORLD_CLOCK -> "M12,2a10,10 0 1,0 0,20a10,10 0 1,0 0,-20zM12,4a8,8 0 1,1 0,16a8,8 0 1,1 0,-16zM3,11h18v2h-18zM11,3h2v18h-2z";
+      case STEPS -> null;
+    };
+  }
+
+  /** As in the default engine, steps have no icon and a heart rate has one only without its text. */
+  private void setSystemIcon(Obj builder, ArtWearComplications.SystemSource source, String type) {
+    String path = glyph(source);
+    if (path == null || source == ArtWearComplications.SystemSource.HEART_RATE && !type.equals("ICON")) return;
+    BufferedImage image = new BufferedImage(48, 48, BufferedImage.TYPE_INT_ARGB);
+    Graphics2D g = image.createGraphics();
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g.scale(2, 2);
+    g.setColor(Color.WHITE);
+    g.fill(VectorPath.parse(path));
+    g.dispose();
+    Obj config = (Obj) vm.callStatic("Landroid/graphics/Bitmap$Config;", "valueOf",
+        "(Ljava/lang/String;)Landroid/graphics/Bitmap$Config;", "ARGB_8888");
+    Obj bitmap = (Obj) vm.callStatic("Landroid/graphics/Bitmap;", "createBitmap",
+        "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", image.getRGB(0, 0, 48, 48, null, 0, 48), 48, 48, config);
+    Obj icon = (Obj) vm.callStatic("Landroid/graphics/drawable/Icon;", "createWithBitmap",
+        "(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;", bitmap);
+    vm.call(builder, "setIcon", "(Landroid/graphics/drawable/Icon;)Landroid/support/wearable/complications/ComplicationData$Builder;", icon);
   }
 
   private Obj buildUserStyleWireFormat() {

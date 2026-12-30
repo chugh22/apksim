@@ -1,5 +1,6 @@
 package dev.apksim.art;
 
+import dev.apksim.dex.DexFile;
 import dev.apksim.ArtManifest;
 import dev.apksim.art.Vm.Obj;
 import java.awt.image.BufferedImage;
@@ -543,6 +544,10 @@ public final class LauncherTest {
       check(iconData != null, "icon ComplicationData non-null");
       expect(6, vm.call(iconData, "getType", "()I"));
       check(vm.call(iconData, "getIcon", "()Landroid/graphics/drawable/Icon;") != null, "TYPE_ICON has non-null Icon");
+      Obj icon = (Obj) vm.call(iconData, "getIcon", "()Landroid/graphics/drawable/Icon;");
+      Obj iconBitmap = (Obj) vm.get(DexFile.fieldRef("Landroid/graphics/drawable/Icon;", "Landroid/graphics/Bitmap;", "bitmap"), icon);
+      int inside = (int) vm.call(iconBitmap, "getPixel", "(II)I", 24, 24), outside = (int) vm.call(iconBitmap, "getPixel", "(II)I", 2, 2);
+      check(inside == 0xFFFFFFFF && outside == 0, "the battery icon must draw its glyph: " + Integer.toHexString(inside));
       // Restore slot 101 to a type supported by PlainFace (SHORT_TEXT) before restart test
       check(vm.framework.command("watchface set 101 battery SHORT_TEXT").startsWith("ok "), "set slot 101 battery SHORT_TEXT");
 
@@ -660,9 +665,19 @@ public final class LauncherTest {
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 1"), "CardWidget Card 1");
       check(vm.framework.command("nodes").contains("Inner 1"), "tapping Card must not fire Inner: " + vm.framework.command("nodes"));
 
+      // The card's edge, beside both texts, is the card's too
+      String cardNode = vm.framework.command("nodes").lines().filter(l -> l.contains("CardWidgetService")).findFirst().orElseThrow();
+      String[] edge = cardNode.substring(1, cardNode.indexOf(']')).split(",");
+      vm.framework.command("tap " + (Integer.parseInt(edge[0]) + 4) + " " + (Integer.parseInt(edge[1]) + Integer.parseInt(edge[3])) / 2);
+      waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("Card 2"), "CardWidget Card 2 from the card's edge");
+      check(vm.framework.command("nodes").contains("Inner 1"), "the card's edge must not fire Inner");
+
       // Two competing nested RemoteBox(clickable A/B) { RemoteText } buttons
       check(vm.framework.command("tile show .ButtonsWidgetService").startsWith("ok "), "show ButtonsWidgetService");
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxA 0") && vm.framework.command("nodes").contains("BoxB 0"), "ButtonsWidget initial");
+      // The card's empty part belongs to neither button, so that only their two rows take a tap.
+      String buttons = vm.framework.command("nodes");
+      expect(2, buttons.split(" clickable ", -1).length - 1);
       check(vm.framework.command("tap-text BoxB 0").startsWith("tapped "), "tap BoxB 0");
       waitUntil(vm.framework, 8000, () -> vm.framework.command("nodes").contains("BoxB 1"), "ButtonsWidget BoxB 1");
       check(vm.framework.command("nodes").contains("BoxA 0"), "tapping BoxB must not fire BoxA: " + vm.framework.command("nodes"));
