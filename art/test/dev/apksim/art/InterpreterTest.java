@@ -176,7 +176,7 @@ public final class InterpreterTest {
     String prefix = vm.framework.context.sourceDir() + "!/lib/arm64-v8a/";
     String owner = "Ljava/lang/System;", signature = "(Ljava/lang/String;)V";
     try (var workers = vm.threads) {
-      vm.natives.enable(Path.of("testapks/arm64-fixture/arm64-fixture.apk"), true);
+      NativeWay.enable(vm, Path.of("testapks/arm64-fixture/arm64-fixture.apk"));
       vm.callStatic(owner, "load", signature, prefix + "liboffset.so");
       for (String path : List.of("liboffset.so", "/tmp/liboffset.so", prefix + "lib../offset.so")) {
         try {

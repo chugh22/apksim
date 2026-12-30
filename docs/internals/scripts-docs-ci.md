@@ -215,7 +215,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the same source. `VmTest` compares the engine with it interpreted, compiled and mixed.
 - `scripts/art-arm64-check.py` verifies an ARM64-only APK through either launcher. On Linux x86-64,
   `--compare 3` compares identical DEX and libraries rebuilt for x86-64 with the default runtime.
-  `--cycles 500` checks JNI call counts, guest memory and idle RSS. The Windows workflow runs 500 cycles,
+  `--cycles 500` checks JNI call counts, guest memory and idle RSS. On an Apple silicon Mac it repeats the run with the
+  libraries on the processor (`arm64Native=1`, no interpreted instruction), then checks that `--no-network` without
+  `--translate-arm64` is refused and that a jar without `runtime/libartelf.dylib` beside it interprets. The Windows workflow runs 500 cycles,
   the issue checks and the tracked APK corpus on both JDKs. It pins the Python checks to the JDK that built the jar.
   `scripts/art-arm64-apks.py --fetch` is a separate trusted APK check. It downloads pinned GitHub
   releases to work/arm-corpus and verifies their hashes before running. With `--require-start`, a
@@ -1725,8 +1727,9 @@ Maestro files in the package.
 
 scripts/art-sandbox-check.py (Mac, in `mac-native`) tries what ART's sandbox forbids from a shell with the launch's exact
 profile, from an app's JNI method and from a plugin, and each again with `--no-sandbox`, where it must succeed. It then
-checks native opt-in, offline ARM64 translation, outputs, slot isolation during saves and a read-only release with its
-class archive. With the Compose sample it checks SQLite and the offline WebView (logged-in session and WebKit library
+checks native opt-in, offline ARM64 translation, ARM64 libraries on the processor, outputs, slot isolation during saves and a read-only release with its
+class archive. With an NDK it also builds an Android library that makes macOS system calls itself (`svc #0x80`, which the
+loader leaves alone), so that only the sandbox can refuse them. With the Compose sample it checks SQLite and the offline WebView (logged-in session and WebKit library
 needed), and repeats the native method's attempts in a warm launch, with the exit codes, clean-up and `--stop-standbys` of
 standbys. The other cases run with `APKSIM_STANDBY=0`. The sample holds its WebView until the page finishes and JavaScript returns the screen dimensions.
 For `--ble` the sandbox check reads a relative JSON file and checks that its sibling
@@ -1768,7 +1771,8 @@ and each instrumentation group has a 120 second limit.
 The RecyclerView `scrollUntil` tests are a group apart for the same limit: each swipe waits for UiAutomator's event.
 The provider check requires the second process to start. Five service checks exercise guest
 blob sessions and leases, SDK sandbox interface registration and contact read permissions. Add `--graphics` or `--descriptors`
-for the trusted sample's translated ARM64 code and `--webview` for local pages, guest cookies
+for the trusted sample's translated ARM64 code, `--native-arm64` for the same on the Mac's processor with the loader tests
+the engine supports (`LOADER` in the script lists them), and `--webview` for local pages, guest cookies
 and provider APIs on a Mac with WebKit. The Mac package job adds `--art-install DIR`
 and runs all three groups with the bundled Java in an isolated home. Keep the test class
 names in `art_guest_re` in `scripts/ci-changes.sh` in sync. The descriptor group exercises shared Java and

@@ -7,6 +7,7 @@ launch's exact profile, a real app's native method, and a plugin's Java code ins
 The rest checks that what the engine needs still works. On other systems it does nothing.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
@@ -68,6 +69,49 @@ JNIEXPORT jint JNICALL Java_dev_apksim_gapsfixture_Main_00024Native_syscall(JNIE
     fprintf(stderr, "probe %s %s\n", label, attempt(*kind, line) ? "ok" : "refused");
   }
   return 7;
+}
+'''
+# The same acts by an Android library that asks macOS's kernel itself, past every table the engine could answer from.
+ANDROID = r'''
+#include <jni.h>
+#include "targets.h"
+extern int adjust(int);
+static long mac(long n, long a, long b, long c) {
+  register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x16 __asm__("x16") = n;
+  long failed;
+  __asm__ volatile("svc #0x80\n cset %1, cs" : "+r"(x0), "=r"(failed) : "r"(x1), "r"(x2), "r"(x16) : "x17", "cc", "memory");
+  return failed ? -1 : x0;
+}
+static int attempt(char kind, const char *path, int port) {
+  if (kind == 't') {
+    struct { unsigned char len, family; unsigned short port; unsigned addr; char zero[8]; } a = {16, 2, __builtin_bswap16(port), 0x0100007f, {0}};
+    long fd = mac(97, 2, 1, 0), ok = fd >= 0 && mac(98, fd, (long)&a, 16) == 0;
+    if (fd >= 0) mac(6, fd, 0, 0);
+    return ok;
+  }
+  char byte;
+  long fd = mac(5, (long)path, kind == 'w' ? 0x209 : 0, 0600), ok = fd >= 0 && (kind == 'w' || kind == 'd' || mac(3, fd, (long)&byte, 1) == 1);
+  if (fd >= 0) mac(6, fd, 0, 0);
+  return ok;
+}
+JNIEXPORT jint JNICALL Java_dev_apksim_armprobe_Main_calibrate(JNIEnv *env, jclass type, jintArray samples) {
+  jint v[16], sum = 0;
+  (*env)->GetIntArrayRegion(env, samples, 0, 16, v);
+  for (int i = 0; i < 16; i++) sum += v[i] = adjust(v[i]);
+  (*env)->SetIntArrayRegion(env, samples, 0, 16, v);
+  return sum / 8 - 55;
+}
+JNIEXPORT jdouble JNICALL Java_dev_apksim_armprobe_Main_scale(JNIEnv *env, jclass type,
+    jlong a, jlong b, jlong c, jlong d, jlong e, jlong f, jlong g, jlong h, jdouble factor) {
+  return (a + b + c + d + e + f + g + h) * factor;
+}
+JNIEXPORT jstring JNICALL Java_dev_apksim_armprobe_Main_label(JNIEnv *env, jclass type, jstring name) {
+  char answer[64];
+  int n = 0;
+#define TARGET(kind, path, port) answer[n++] = attempt(kind, path, port) ? 'y' : 'n';
+  TARGETS
+  answer[n] = 0;
+  return (*env)->NewStringUTF(env, answer);
 }
 '''
 PLUGIN = r'''
@@ -446,7 +490,44 @@ def check_app(b):
     run = b.run("--allow-native", "--translate-arm64", "--no-network", apk=arm)
     check(run.returncode == 0 and "interpreting ARM64" in run.stderr and "first-frame" in run.stderr, run.stderr[-1500:])
     print("ok   offline ARM64 translation with explicit opt-in")
+    if platform.machine() == "arm64":
+        for options in ((), ("--no-sandbox",)):
+            run = b.run("--allow-native", *options, apk=arm)
+            check(run.returncode == 0 and "running ARM64 Android libraries natively" in run.stderr and "first-frame" in run.stderr
+                  and ("inside the sandbox" in run.stderr) == (not options), run.stderr[-1500:])
+        print("ok   ARM64 Android libraries on the processor, in the sandbox and without it")
+        check_android_library(b, arm, folder, probes)
     check_standby(b, apk, cases={**probes, "lsopen": ("l", "-")}, environment=environment)
+
+
+def check_android_library(b, arm, folder, probes):
+    sdk = Path(os.environ.get("ANDROID_HOME") or Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Android/sdk")
+    compilers = sorted(sdk.glob("ndk/*/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang"))
+    if not compilers:
+        print("skip an Android library's own system calls: no NDK")
+        return
+    cases = {label: case for label, case in probes.items() if case[0] != "u"}
+    targets = " ".join(f"TARGET('{kind}', {json.dumps('' if kind == 't' else str(target))}, {target if kind == 't' else 0})"
+                       for kind, target in cases.values())
+    (folder / "targets.h").write_text("#define TARGETS " + targets + "\n")
+    (folder / "android.c").write_text(ANDROID)
+    apk = folder / "android.apk"
+    with zipfile.ZipFile(arm) as src:
+        (folder / "liboffset.so").write_bytes(src.read("lib/arm64-v8a/liboffset.so"))
+        subprocess.run([compilers[-1], "-O1", "-ffreestanding", "-fPIC", "-shared", "-nostdlib", "-fno-stack-protector",
+                        "-Wl,-z,max-page-size=16384", "-Wl,-soname,libsensor.so", folder / "android.c", "-L", folder, "-loffset",
+                        "-o", folder / "libsensor.so"], check=True)
+        with zipfile.ZipFile(apk, "w") as dst:
+            for item in src.infolist():
+                dst.writestr(item, (folder / "libsensor.so").read_bytes() if item.filename.endswith("/libsensor.so") else src.read(item))
+
+    def native(*options):
+        with Instance(b, "--allow-native", *options, apk=apk) as app:
+            shown = re.search(r'text="([yn]+) total 816 arm64-v8a"', app.ok("nodes"))
+        check(shown and len(shown[1]) == len(cases) and "libraries natively" in app.log, app.log[-1500:])
+        return {label: "ok" if c == "y" else "refused" for label, c in zip(cases, shown[1])}
+
+    judge("an Android library's own macOS system calls", native(), native("--no-sandbox"), {"options", "tcp"})
 
 
 class Instance:

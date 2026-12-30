@@ -119,6 +119,13 @@ def test_jar(tmp):
         subprocess.run([java, "@art/jvm.options", *required, "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art." + test, *extra], check=True, timeout=90,
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)
+    if sys.platform == "darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists():
+        # The runs above interpret ARM64 libraries. These run them on the processor, and fail if they do not.
+        native = ["HostArmTest", "InterpreterTest", "GuestFilesTest", "DescriptorStatusTest", "NativeActivityTest", "NativeInputTest"]
+        for test in native + (["ComposeTest"] if "ComposeTest" in tests else []):
+            extra = [COMPOSE] if test in ("GuestFilesTest", "ComposeTest") and COMPOSE.exists() else []
+            subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.test.native=true",
+                            "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test, *extra], check=True, timeout=90)
     for hot in 0, 1:  # Only the interpreter, then only translated code. The runs above mix them.
         for test in "ArmCpuTest", "ArmLoopTest", "ArmCallsTest", "ArmJniTest":
             subprocess.run([java, "@art/jvm.options", "@art/jvm-native.options", "@art/jvm-c2.options", "-Djava.awt.headless=true",
@@ -654,8 +661,9 @@ def main():
         flags = [] if automatic else ["--translate-arm64"]
         result = subprocess.run([*cmd, "--headless", "--allow-native", *flags, "--exit-after-first-frame", arm],
                                 capture_output=True, timeout=60)
-        check(result.returncode == 0 and b"interpreting ARM64" in result.stderr
-              and b"first-frame" in result.stderr, result.stderr)
+        on_cpu = platform.system() == "Darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists()
+        way = b"running ARM64 Android libraries natively" if on_cpu else b"interpreting ARM64"
+        check(result.returncode == 0 and way in result.stderr and b"first-frame" in result.stderr, result.stderr)
         result = subprocess.run([*cmd, "--headless", "--allow-native", "--translate-arm64", "--no-network",
                                  "--exit-after-first-frame", arm], capture_output=True, timeout=60)
         check(result.returncode == 0 and b"interpreting ARM64" in result.stderr and b"first-frame" in result.stderr,

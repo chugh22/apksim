@@ -101,7 +101,7 @@ public final class ComposeTest {
     Framework f = vm.framework;
     try (var database = f.database; var workers = vm.threads) {
       boolean arm = args.length > 1 && args[1].equals("--translate-arm64");
-      if (arm) vm.natives.enable(Path.of(args[0]), true);
+      if (arm) NativeWay.enable(vm, Path.of(args[0]));
       f.manifest = manifest;
       f.application(manifest.application());
       f.launch(manifest.activity("MainActivity"));

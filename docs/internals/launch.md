@@ -172,7 +172,7 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   and its start and end values only fill in for a missing left or right (`Framework.relative`).
 - `Core` restricts host calls to selected public library types. `GuestReflection` reads DEX metadata
   and APK resources. The private JNI loader is opt-in (native.md). `--translate-arm64` requires
-  `--allow-native` and selects the APK's ARM64 slice even when host code is available. `GuestFiles` caps each virtual filesystem
+  `--allow-native` and interprets the APK's ARM64 slice even when it could run on the processor. `GuestFiles` caps each virtual filesystem
   at 1,024 entries and 8 MiB. `Resources` reads scalar entries and small assets. A JDK 22+ build adds
   `art/ffm/Sqlite.java`. On macOS, the string form of the library lookup reaches SQLite even when it
   is only in the dyld shared cache. The adapter binds system SQLite on demand, uses memory-only databases and denies ATTACH,
@@ -227,7 +227,7 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   On a Mac it is dumped for 16 TB (`-XX:SharedBaseAddress`) and mapped with `ArchiveRelocationMode=0`, as train.sh does for
   the default engine. Elsewhere its pages would all be rewritten and become private. For one Compose app it took 131 MB to
   122. Another JVM (tried: 17 and 23 with 24's archive) ignores it silently.
-- `GuestNatives` makes the ARM64 runtime at its first use. Its tables take 6 MB, and many Compose apps contain a library they never load.
+- `GuestNatives` makes the ARM64 runtime at its first use, and decides then whether it runs natively (native.md "The ART engine"). Its tables take 6 MB, and many Compose apps contain a library they never load.
   `build-art` unpacks framework.zip into the jar, so `Resources` reads single files and keeps none (3 MB).
   Serial GC keeps 2 to 4 percent free after full collections, which is 10 MB in an app with a 250 MB heap. At the former 10 to 25 percent, two runs of the
   Compose sample on an Apple Silicon Mac with JDK 24 measured 146 and 138 MiB after two recreations, eight

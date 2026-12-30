@@ -116,7 +116,7 @@ option	value	cli	serve	beam	mcp	note
 --test-outputs	value	yes	no: writes files	no: writes files	no: writes files	
 --test-worker	flag	yes	no: test runs only	no: test runs only	no: test runs only	
 --timeout	value	yes	no: the session's own limit	no: the session's own limit	no: the session's own limit	
---translate-arm64	flag	yes	no: local JNI	no: local JNI	no: local JNI	force ARM64 on the art engine with --allow-native
+--translate-arm64	flag	yes	no: local JNI	no: local JNI	no: local JNI	interpret ARM64 libraries on the art engine with --allow-native
 --timezone	value	yes	yes	yes	yes	
 --trace	value	yes	no: writes a file	no: writes a file	no: writes a file	Perfetto .perfetto-trace output file (docs/internals/recording.md)
 --trace-samples	flag	yes	no: only with --trace	no: only with --trace	no: only with --trace	runnable-thread stack samples alongside --trace

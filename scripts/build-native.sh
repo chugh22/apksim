@@ -90,6 +90,17 @@ TARGETS = (
         ("-O2", "-Wno-deprecated-declarations"),
         ("-lresolv", "-framework", "AudioToolbox"),
     ),
+    # The same loader and C library for the ART engine (native.md "The ART engine"): JNI, files and windows are its Java's.
+    Target(
+        "libartelf.dylib",
+        (
+            "artbridge.c", "elfloader.c", "bionic.c", "bionic_common.c", "bionic_signals.c",
+            "bionic_libc.c", "bionic_fts.c", "bionic_sys.c", "bionic_wchar.c", "bionic_net.c",
+            "bionic_events.c", "bionic_inotify.c", "crashnotes.c", "rawsyscalls.c",
+        ),
+        ("-O2", "-Wno-deprecated-declarations", "-DAPKSIM_STANDALONE_ART", "-DAPKSIM_ART_BRIDGE"),
+        ("-lresolv",),
+    ),
     Target(
         "libgpushader.dylib",
         ("gpushader.m",),

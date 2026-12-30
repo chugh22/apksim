@@ -14,7 +14,7 @@ final class ArmLibcTest {
   static void run(Path apk) throws Exception {
     Vm vm = new Vm(List.of(), "test.libc");
     try (var threads = vm.threads) {
-      vm.natives.enable(apk, true);
+      NativeWay.enable(vm, apk);
       new ArmLibcTest(vm.natives.armRuntime()).run();
       threads.checkFailure();
     }

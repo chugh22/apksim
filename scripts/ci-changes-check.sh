@@ -64,7 +64,7 @@ from types import SimpleNamespace
 sys.path.insert(0, "scripts")
 guest = runpy.run_path("scripts/art-guest-check.py")
 classes = set()
-guest["suite"](SimpleNamespace(descriptors=True, graphics=True, webview=True, online_webview=True),
+guest["suite"](SimpleNamespace(descriptors=True, graphics=True, native_arm64=True, webview=True, online_webview=True),
                lambda group, methods, **options: classes.update(methods))
 sources = {}
 for path in Path("testapks/composeapp/app/src/androidTest/kotlin").rglob("*.kt"):
@@ -79,7 +79,7 @@ PYTHON
 )"
 while read -r f; do
   case "${f##*/}" in
-    CaFolderTest.kt|DescriptorOwnershipTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
+    CaFolderTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
       want "$f" "code loader affected package" ;;
     *) want "$f" "code affected package" ;;
   esac

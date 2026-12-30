@@ -122,7 +122,7 @@ final class ArmLibc {
   /** The kernel's auxiliary vector. 0 for a kind it does not have. */
   synchronized long auxiliary(int kind) {
     return switch (kind) {
-      case 6 -> 4096; // AT_PAGESZ
+      case 6 -> rt.host != null ? 16384 : 4096; // AT_PAGESZ
       case 11, 12, 13, 14 -> 10000; // AT_UID and its like
       case 16 -> 1 | 2 | 8 | 16 | 32 | 64 | 128 | 256; // FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, atomics
       case 17 -> 100; // AT_CLKTCK
@@ -568,6 +568,11 @@ final class ArmLibc {
     if (f == null) f = bitmaps.bind(name);
     if (f == null) f = posix.bind(name);
     return f;
+  }
+
+  /** Whether the function works on the caller's memory and threads alone, by the classes that have it. */
+  boolean pure(String name) {
+    return text.bind(name) != null || sync.has(name) || ArmMath.bind(name) != null || ArmJump.is(name) || zlib.bind(name) != null;
   }
 
   private ArmImport own(String name) {

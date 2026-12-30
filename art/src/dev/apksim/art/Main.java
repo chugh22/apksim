@@ -766,7 +766,7 @@ public final class Main {
       if (nativeWebView) dev.apksim.webview.Mac.require(onlineWebView, allowWebNet);
       TestBundles.Config bundleConfig = bundlesDir == null ? null
           : new TestBundles.Config(bundlesDir, bundlesAll, bundlesMax, java.util.List.copyOf(bundlesRedact), reproArgs);
-      var options = new InstrumentationRun.Options(bundleConfig, coverageDir, testOutputs, testWorker, pooled, running, nativeWebView,
+      var options = new InstrumentationRun.Options(bundleConfig, coverageDir, testOutputs, testWorker, pooled, running, nativeWebView, moveSharedData,
           declaredProcesses ? childBaseFlags() : null, movieDir == null ? null
               : new TestMovies.Config(movieDir, movieMode.equals("all"), movieWidth, movieHeight, movieFps));
       int code = InstrumentationRun.run(apk, testApk, arguments, locale, device, permissions, profile, allowNative,
@@ -885,6 +885,7 @@ public final class Main {
       Control.Request wake = new Control.Request(null);
       vm.wakeup = () -> { if (!control.requests.contains(wake)) control.requests.offer(wake); };
       if (allowNative) {
+        vm.natives.moveSharedData = moveSharedData;
         vm.natives.enable(apk, translateArm);
         if (!vm.natives.translates())
           System.err.println("[apksim] --allow-native: APK native code has " +

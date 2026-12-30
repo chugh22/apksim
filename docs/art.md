@@ -17,7 +17,7 @@ Moving or upgrading the installation causes the archive to be rebuilt.
 
 A resource-only APK with `android:hasCode="false"` can launch `android.app.Activity` directly or
 through an activity alias. A custom activity still needs its class in the APK. Launching
-`android.app.NativeActivity` without DEX requires `--allow-native --translate-arm64`.
+`android.app.NativeActivity` without DEX requires `--allow-native`.
 
 For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
 On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
@@ -499,8 +499,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   no calendars other than the Gregorian one.
 - Network service discovery finds the services the app itself registers, not those on your network.
 - [JNI](art-jni.md) needs a separate `--allow-native` opt-in. Linux can load some same-architecture
-  Android ELF libraries with the optional bridge. macOS, Linux amd64 and Windows x64 can interpret ARM64
-  libraries directly from an APK. Pass `--translate-arm64` to select ARM64 in a multi-ABI app.
+  Android ELF libraries with the optional bridge. An Apple silicon Mac runs an APK's ARM64 libraries on its processor.
+  macOS, Linux amd64 and Windows x64 can also interpret them. Pass `--translate-arm64` to interpret them on a Mac and to select ARM64 in a multi-ABI app.
   The [coverage and release APK checks](art-jni.md) describe which calls work. Host JNI builds also work
   on Windows, macOS and Linux.
 - Layouts, styles, theme attributes, menus, animations and drawables come from the app's compiled resources, or from the
@@ -581,8 +581,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   There is no host autofill. For an offline run, leave native code disabled or explicitly select
   `--allow-native --translate-arm64 --no-network`. This combination forces the Java interpreter for guest
   ARM64 libraries and excludes host JNI. There is no translation cache or dependency on the normal runtime's jars.
-  `--gles off` gives the app a device without an EGL display, as described above. `--move-shared-data` is accepted and has
-  nothing to do: the translator reads library code from guest memory, so data and code may share a page.
+  `--gles off` gives the app a device without an EGL display, as described above. `--move-shared-data` lets a Mac run
+  [a library made for 4 KB pages](art-jni.md#arm64-android-libraries-on-an-apple-silicon-mac) natively. Interpreted libraries do not need it.
 - Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
   `drag X Y X2 Y2`, `hover X Y` (the mouse with no button down), `pinch CX CY FROM TO`, `key NAME [COUNT] [ctrl|shift|alt|meta]`, `type TEXT`, `keyboard status`, `back`, `backgesture start X Y left|right`, `backgesture progress X Y P`, `backgesture cancel|commit`, `recreate`, `home`, `resume`, `process-death`, `lock`, `unlock`, `timezone ZONE`, `clock TIME`, `animscale N`, `jobs [run ID]`, `services`, `logcat on|off`, `shot FILE`, `redraw`, `stats` and `quit`.
   `backgesture` is a back swipe: an app that opted in to platform back gets its progress, and `start` answers where Back
@@ -692,7 +692,8 @@ throughput depends on the app and host. `frames` stands still on an unchanged sc
 A control command that changes something draws at once.
 `jitMethods`, `jitClassKb` and `jitMs` say how many DEX methods and loops were compiled, into how many KiB
 of JVM classes, and in how much time. `jitFailed` counts those that stay interpreted.
-With ARM64 translation, `arm64Calls` counts JNI method invocations, `arm64Instructions` counts guest
+`arm64Native=1` says that ARM64 libraries run on the Mac's processor. `arm64Instructions` is then 0 and `arm64Bytes`
+counts only what the engine allocated for them. With ARM64 translation, `arm64Calls` counts JNI method invocations, `arm64Instructions` counts guest
 execution steps including bridge traps, and `arm64Bytes` counts live guest mappings in bytes. These
 mappings use the Java heap and are already included in the process footprint.
 

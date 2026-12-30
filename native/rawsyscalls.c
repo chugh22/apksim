@@ -176,7 +176,15 @@ __attribute__((visibility("hidden"), used)) void raw_syscall(uint64_t *tp) {
   // A system call reports in x0 alone. Android's errno first: asking for it brings the host's up to date with it.
   int android_saved = *bionic_errno_location(), saved = errno;
   tp[432 / 8] = 1;
+#ifdef APKSIM_ART_BRIDGE
+  extern int art_raw_syscall(long n, long *x, uintptr_t sp);  // artbridge.c
+  if (!art_raw_syscall((long)x[8], (long *)x, (uintptr_t)tp[408 / 8]))
+#endif
   x[0] = (uint64_t)linux_syscall((long)x[8], (long)x[0], (long)x[1], (long)x[2], (long)x[3], (long)x[4], (long)x[5]);
+#ifdef APKSIM_ART_BRIDGE
+  extern void art_raw_done(void);
+  art_raw_done();
+#endif
   tp[432 / 8] = 0;
   bionic_errno_restore(saved, android_saved);
 }
@@ -757,6 +765,10 @@ static void pi_gets(PiWaiters *q, PiWaiter *w) {
 }
 /** Whether there is a thread the app knows by this number. A number that did not fit the word cannot be looked up. */
 static int thread_lives(uint32_t tid) {
+#ifdef APKSIM_ART_BRIDGE
+  extern int art_tid_lives(long tid);
+  return tid == (uint32_t)getpid() || art_tid_lives(tid);
+#endif
   struct proc_threadinfo t;
   uint64_t me = 0;
   pthread_threadid_np(NULL, &me);
