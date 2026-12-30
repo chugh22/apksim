@@ -157,7 +157,9 @@ to select a Watch Face Format APK at startup. Use `watchface set 0 battery` for 
 or `watchface ambient on burnin` to exercise its ambient layout. Use `tile list` and `tile show SERVICE`
 to open a tile, and `complication list`, `complication show SERVICE` and `complication refresh` to
 inspect data from the app. The built-in renderer supports a subset of ProtoLayout and Watch Face Format.
-Glance widgets still require a renderer plugin. Binding a wallpaper service alone does not draw its canvas.
+The built-in Glance Wear renderer handles rounded containers, background colors, text and pending-intent
+taps. Use a renderer plugin for complex vector, canvas and bitmap operations. Interactive AndroidX
+canvas faces can receive style, ambient, complication and touch updates through the control service.
 
 For Wear, a plugin can implement `TileRenderer` and register it with `addTileRenderer`.
 Use `tile show SERVICE [tile|large|small]`, `tile`, `tile refresh`, `tile hide` and `tile remove`.
@@ -170,7 +172,7 @@ If no renderer accepts a face, ART looks for a plugin's bound WallpaperService w
 runtime category. For a separate AndroidX runtime, also pass `--watchface-apk RUNTIME.apk` and
 make that file read-only. The plugin supplies its path to PathClassLoader. This supports the
 fixture's synchronous CanvasRenderer2 factories and ambient drawing. It does not implement a
-general DEX class loader for plugins, suspended factories or the AndroidX control service.
+general DEX class loader for plugins or suspended factories.
 Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the

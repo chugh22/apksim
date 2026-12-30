@@ -99,3 +99,10 @@ python3 scripts/drive.py 7400 "watchface show $PWD/testapks/wearapp/formatface/b
 - A face drawn with OpenGL (`GlesRenderer`) was not tried.
 - `settle` does not end on a face that draws each second: use `wait`.
 - `watchface` in a test run (`--instrument`).
+
+## ART launcher
+
+ART binds the guest AndroidX control service and requests an interactive instance. A guest
+`WallpaperService.Engine` draws into a `GuestSurface`. The launcher sends touch, ambient, style
+and complication updates to the interactive face. The Wear fixture in `LauncherTest` checks
+canvas pixels when the Wear APK is built. This is separate from rendering a Watch Face Format APK.

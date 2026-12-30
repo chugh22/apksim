@@ -149,3 +149,10 @@ through the caller's executor. Closing a view preserves its entry. Removing the 
 container and requests a refresh through TileUpdateRequesterService. The check also sends a widget
 update through the renderer's Binder.
 See external-binders.md for the supported view API.
+
+## ART launcher
+
+ART's `ArtWearWidgets` binds the Glance service and reads the Remote Compose document.
+The built-in player draws container backgrounds, rounded corners and text, and dispatches
+pending-intent taps. More complex canvas, vector and bitmap operations need a plugin renderer.
+Build the Wear APK before running `LauncherTest` to exercise the widget fixture.
