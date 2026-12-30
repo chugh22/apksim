@@ -73,14 +73,6 @@ final class WebRequests {
 
   static boolean local(String scheme) { return scheme.equals("file") || scheme.equals("content"); }
   static boolean ofTheApk(String path) { return path != null && (path.startsWith("/android_asset/") || path.startsWith("/android_res/")); }
-  static boolean unasked(String url) {
-    if (url == null) return false;
-    if (url.regionMatches(true, 0, "content:", 0, 8)) return true;
-    if (!url.regionMatches(true, 0, "file:", 0, 5)) return false;
-    try { return ofTheApk(new java.net.URI(url).getPath()); }
-    catch (Exception e) { return url.contains("/android_asset/") || url.contains("/android_res/"); }
-  }
-
   // ---- EV_TASK (file:// and content://) ----
 
   static void startFile(Web v, long key, String url, String range, boolean main) {

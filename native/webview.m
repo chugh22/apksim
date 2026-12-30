@@ -1356,12 +1356,12 @@ typedef void (^Answer)(NSString *answer);
 }
 
 // The number Java has for an item of WebKit's list. location.replace() and replaceState() keep the item, with another address.
+static char historyNumberKey, blankBackTargetKey;
 static long long numberOf(WKBackForwardListItem *item) {
-  static char key;
   static long long numbers;
   if (!item) return 0;
-  NSNumber *n = objc_getAssociatedObject(item, &key);
-  if (!n) objc_setAssociatedObject(item, &key, n = @(++numbers), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  NSNumber *n = objc_getAssociatedObject(item, &historyNumberKey);
+  if (!n) objc_setAssociatedObject(item, &historyNumberKey, n = @(++numbers), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   return n.longLongValue;
 }
 
@@ -1428,11 +1428,16 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
     blobBackWorkaroundCount++;
     refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });
     NSURL *blank = url;
+    // WebKit may already have moved its cursor before asking for navigation policy.
+    WKBackForwardListItem *target = web.backForwardList.currentItem;
+    if (![target.URL isEqual:blank]) target = web.backForwardList.backItem;
+    if (![target.URL isEqual:blank]) target = nil;
     __weak SimWebView *me = self;
     dispatch_async(dispatch_get_main_queue(), ^{
       SimWebView *v = me;
       if (!v || v->destroyed) return;
       WKNavigation *nav = [v->web loadRequest:[NSURLRequest requestWithURL:blank]];
+      if (nav && target) objc_setAssociatedObject(nav, &blankBackTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       [v begins:nav at:blank];
       [v changed];
     });
@@ -1917,6 +1922,16 @@ static NSString *methodOf(id load) {
   thereWith = withHeaders;
   withHeaders = nil;
   itemPlace = nil;
+  // The substitute blank load is a traversal in Android history. Transfer the target's
+  // identity only on commit so a cancelled or superseded substitute cannot move the cursor.
+  WKBackForwardListItem *target = navigation ? objc_getAssociatedObject(navigation, &blankBackTargetKey) : nil;
+  WKBackForwardListItem *current = w.backForwardList.currentItem;
+  if (!old && target && current && target != current && [current.URL isEqual:target.URL]) {
+    ofApp = NO;  // Let PageHistory resolve the known item as a traversal, not a new app load.
+    NSNumber *number = @(numberOf(target));
+    objc_setAssociatedObject(target, &historyNumberKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(current, &historyNumberKey, number, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
   if (!old) emit(EV_COMMITTED, ident, ofApp, 0, self.item, @[at]);
   unsaid = old ? @[at, @(which), @(ofApp)] : nil;
 }

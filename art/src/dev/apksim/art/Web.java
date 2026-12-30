@@ -635,7 +635,7 @@ final class Web extends Box.Absolute {
     if (jsEnabled()) {
       String mp = webMessages.script(provider.bridgePrefix(), webMessages.nextGen());
       objects = objects == null ? mp : objects + ";" + mp;
-      String sw = WebServiceWorkers.script(provider.bridgePrefix(), WebServiceWorkers.registry(vm).hasAny(profileId()));
+      String sw = WebServiceWorkers.script(provider.bridgePrefix());
       objects = objects + ";" + sw;
     }
     if (Mac.artTasks()) {
@@ -971,7 +971,8 @@ final class Web extends Box.Absolute {
         case BrowserProvider.EV_FETCH -> WebRequests.downloadFile(web, id, s);
         case BrowserProvider.EV_BRIDGE -> {
           if (s.length > 0 && s[0].startsWith("{\"k\":\"sw\"")) {
-            web.webServiceWorkers.handleBridge(owner, n[2], s[0]);
+            if (owner != null && (web.browser != owner || web.destroyed)) owner.answerBridge(n[2], null);
+            else web.webServiceWorkers.handleBridge(owner, n[2], s[0], s.length > 1 ? s[1] : null);
             return;
           }
           if (s.length > 0 && s[0].startsWith("{\"k\":\"ws\"")) {

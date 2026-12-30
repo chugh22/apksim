@@ -534,7 +534,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `navigator.serviceWorker` + `CacheStorage` runtime (`register`, `install`, `activate`, `fetch`/`respondWith`,
   `message`, `clients.claim`, `ready`, `unregister`, per-profile registration persistence) whose script loads
   and `fetch()` calls route through `ServiceWorkerClient.shouldInterceptRequest` and honor
-  `ServiceWorkerWebSettings.getBlockNetworkLoads()`. This implementation intercepts JavaScript `fetch()`.
+  `ServiceWorkerWebSettings.getBlockNetworkLoads()`. The adapter supports same-origin JavaScript `fetch()` only. Cross-origin worker
+  requests are rejected before interception, and `credentials: "omit"` disables cookie exchange.
   HTML elements that load their own resources bypass it. It has no separate worker thread, Push or Background Sync.
   `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
   `WebMessagePort` transfer to and from JavaScript (`window.onmessage` and `event.ports`), and

@@ -39,6 +39,8 @@ When `runtime/libwebview.dylib` is installed on macOS (or `--webview offline|on`
 reports the adapter as `com.android.webview` version `1.0-apksim` and `android.software.webview`.
 `--webview on` routes `http`/`https` `WKURLSchemeTask` requests and RFC 6455 WebSockets through
 `WebTransport`/`WebRequests`/`WebSockets` while keeping WebKit's direct network proxy closed.
+Each secure document checks for a worker at startup. WebKit supplies the frame origin for every
+operation. Script, scope and fetch URLs must match it because the adapter does not implement CORS.
 `WebServiceWorkers` keeps registrations in the VM by profile and origin and selects the longest
 matching scope. WebKit's scheme handler supplies the page, so a script in that page implements
 registration and dispatches fetch events. Worker script requests use the guest's service worker

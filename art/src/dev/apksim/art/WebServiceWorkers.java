@@ -55,14 +55,6 @@ final class WebServiceWorkers {
       return m == null ? List.of() : new ArrayList<>(m.values());
     }
 
-    boolean hasAny(long profileId) {
-      String prefix = profileId + "|";
-      for (var e : byOrigin.entrySet()) {
-        if (e.getKey().startsWith(prefix) && !e.getValue().isEmpty()) return true;
-      }
-      return false;
-    }
-
     Registration match(long profileId, String origin, String pageUrl) {
       Map<String, Registration> m = byOrigin.get(key(profileId, origin));
       if (m == null || pageUrl == null) return null;
@@ -86,16 +78,44 @@ final class WebServiceWorkers {
     return vm.state(Registry.class, ignored -> new Registry());
   }
 
+  // Only WebKit knows which frame sent the message. The guest transport has no browser CORS
+  // implementation, so only same-origin requests may reach it or the app's interceptors.
+  static String originOf(String url) {
+    if (url == null) return null;
+    try {
+      URI uri = URI.create(url);
+      String host = uri.getHost();
+      if (host == null || uri.getRawUserInfo() != null || uri.getPort() > 65535) return null;
+      host = host.toLowerCase(Locale.ROOT);
+      boolean tls = "https".equalsIgnoreCase(uri.getScheme());
+      if (!tls && !("http".equalsIgnoreCase(uri.getScheme())
+          && (host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]")))) return null;
+      int port = uri.getPort();
+      return (tls ? "https://" : "http://") + host + (port == -1 || port == (tls ? 443 : 80) ? "" : ":" + port);
+    } catch (IllegalArgumentException invalid) { return null; }
+  }
+
   /** Handles an EV_BRIDGE message with {"k":"sw",...} on a background thread and answers callId. */
-  void handleBridge(BrowserProvider.Page owner, long callId, String payload) {
+  void handleBridge(BrowserProvider.Page owner, long callId, String payload, String frameOrigin) {
     if (owner == null) return;
     Map<String, Object> msg = BrowserJson.parseObject(payload);
     String op = String.valueOf(msg.get("op"));
+    String origin = originOf(frameOrigin);
+    if (origin == null || !switch (op) {
+      case "list" -> true;
+      case "boot", "fetch" -> origin.equals(originOf(str(msg.get("url"))));
+      case "register" -> origin.equals(originOf(str(msg.get("scope"))))
+          && origin.equals(originOf(str(msg.get("scriptUrl"))));
+      case "unregister" -> origin.equals(originOf(str(msg.get("scope"))));
+      default -> false;
+    }) {
+      owner.answerBridge(callId, "{\"error\":\"Unsupported worker origin\"}");
+      return;
+    }
     long profileId = web.profileId();
     Registry reg = registry(web.vm);
     switch (op) {
       case "boot" -> {
-        String origin = str(msg.get("origin"));
         String pageUrl = str(msg.get("url"));
         Registration r = reg.match(profileId, origin, pageUrl);
         if (r == null) {
@@ -107,7 +127,6 @@ final class WebServiceWorkers {
         }
       }
       case "register" -> {
-        String origin = str(msg.get("origin"));
         String scope = str(msg.get("scope"));
         String scriptUrl = str(msg.get("scriptUrl"));
         String code = str(msg.get("code"));
@@ -115,13 +134,11 @@ final class WebServiceWorkers {
         owner.answerBridge(callId, "{\"ok\":true}");
       }
       case "unregister" -> {
-        String origin = str(msg.get("origin"));
         String scope = str(msg.get("scope"));
         boolean removed = reg.remove(profileId, origin, scope);
         owner.answerBridge(callId, "{\"ok\":" + removed + "}");
       }
       case "list" -> {
-        String origin = str(msg.get("origin"));
         List<Registration> all = reg.list(profileId, origin);
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < all.size(); i++) {
@@ -191,13 +208,15 @@ final class WebServiceWorkers {
     }
 
     // 4. Perform real HTTP/HTTPS fetch via per-profile WebTransport.
-    if (!Mac.online() && !url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost")) {
+    if (!Mac.online()) {
       return "{\"error\":\"Network offline\"}";
     }
-    String cookie = web.cookieFor(url);
+    boolean credentials = !"omit".equals(msg.get("credentials"));
+    headers.keySet().removeIf(name -> name.equalsIgnoreCase("Cookie") || name.equalsIgnoreCase("Cookie2"));
+    String cookie = credentials ? web.cookieFor(url) : null;
     try (WebTransport.Response res = web.vm.webTransport.fetch(
         web.vm, web.profileId(), url, method, headers, body, cookie,
-        setCookie -> web.keepCookie(url, setCookie), ignored -> {})) {
+        setCookie -> { if (credentials) web.keepCookie(url, setCookie); }, ignored -> {})) {
       byte[] bytes = readBytes(res.body());
       return jsonResponse(res.status(), res.reason(), res.headers(), bytes);
     }
@@ -219,6 +238,7 @@ final class WebServiceWorkers {
     if (headers != null) {
       for (var e : headers.entrySet()) {
         if (e.getKey() == null || e.getValue() == null) continue;
+        if (e.getKey().equalsIgnoreCase("Set-Cookie") || e.getKey().equalsIgnoreCase("Set-Cookie2")) continue;
         if (!first) sb.append(',');
         first = false;
         sb.append(BrowserJson.quote(e.getKey())).append(':').append(BrowserJson.quote(e.getValue()));
@@ -231,16 +251,17 @@ final class WebServiceWorkers {
   private static String str(Object o) { return o == null ? "" : o.toString(); }
 
   /** Builds the document-start JS runtime that implements navigator.serviceWorker and CacheStorage. */
-  static String script(String bridgePrefix, boolean hasRegistered) {
+  static String script(String bridgePrefix) {
     String pre = BrowserJson.quote(bridgePrefix);
     return """
         (() => {
           if (window.__apksimSwInstalled) return;
           window.__apksimSwInstalled = true;
           const PRE = %s;
+          const prompt = window.prompt.bind(window);
           const origFetch = window.fetch ? window.fetch.bind(window) : null;
           function callBridge(obj) {
-            const raw = window.prompt(PRE + JSON.stringify(obj));
+            const raw = prompt(PRE + JSON.stringify(obj));
             if (!raw) return {};
             try { return JSON.parse(raw); } catch (e) { return {}; }
           }
@@ -311,7 +332,7 @@ final class WebServiceWorkers {
                 if (buf && buf.byteLength) bodyB64 = bytesToB64(new Uint8Array(buf));
               } catch (e) {}
             }
-            const res = callBridge({ k: 'sw', op: 'fetch', url: req.url, method: req.method, headers: hdrs, body: bodyB64 });
+            const res = callBridge({ k: 'sw', op: 'fetch', url: req.url, method: req.method, headers: hdrs, credentials: req.credentials, body: bodyB64 });
             if (res.error) throw new TypeError(res.error);
             const status = res.status || 200;
             const noBody = status === 204 || status === 205 || status === 304;
@@ -356,7 +377,7 @@ final class WebServiceWorkers {
               if (!resp.ok) throw new TypeError('Failed to fetch Service Worker script: ' + resp.status);
               const code = await resp.text();
               const reg = await bootWorker(resolvedScope, resolvedScript.href, code, false);
-              callBridge({ k: 'sw', op: 'register', origin: location.origin, scope: resolvedScope, scriptUrl: resolvedScript.href, code });
+              callBridge({ k: 'sw', op: 'register', scope: resolvedScope, scriptUrl: resolvedScript.href, code });
               return reg;
             },
             async getRegistration(scope) {
@@ -386,7 +407,7 @@ final class WebServiceWorkers {
               active: alreadyActivated ? workerObj : null,
               async update() { return reg; },
               async unregister() {
-                const res = callBridge({ k: 'sw', op: 'unregister', origin: location.origin, scope });
+                const res = callBridge({ k: 'sw', op: 'unregister', scope });
                 if (activeReg === reg) {
                   activeReg = null;
                   activeWorker = null;
@@ -481,12 +502,12 @@ final class WebServiceWorkers {
           try {
             Object.defineProperty(navigator, 'serviceWorker', { value: container, configurable: true });
           } catch (e) {}
-          if (%s && isSecureSwContext()) {
-            const existing = callBridge({ k: 'sw', op: 'boot', origin: location.origin, url: location.href });
+          if (isSecureSwContext()) {
+            const existing = callBridge({ k: 'sw', op: 'boot', url: location.href });
             if (existing && existing.code && existing.scope && existing.scriptUrl) {
               bootWorker(existing.scope, existing.scriptUrl, existing.code, true);
             }
           }
-        })()""".formatted(pre, hasRegistered);
+        })()""".formatted(pre);
   }
 }

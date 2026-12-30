@@ -977,6 +977,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/service-plugin-check.sh
       - name: ART interpreter, framework and fixture tests
+        env:
+          APKSIM_TEST_ART_WEBVIEW: "1"
         if: ${{ !cancelled() }}
         run: |
           art/kit/build.sh --check

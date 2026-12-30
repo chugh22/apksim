@@ -732,7 +732,7 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -ge 1 ]]; then
       CL="${CL#"${CL%%[![:space:]]*}"}"; CL="${CL%"${CL##*[![:space:]]}"}"
       [[ -z "$CL" || "$CL" == \#* ]] && continue
       # A default reaches every launch (a script's, a check's): another engine is asked for by name.
-      [[ ( "$CL" == --engine* || "$CL" == --ez* ) && "$CF" == "$CONF_DIR/defaults.conf" ]] && {
+      [[ ( "$CL" == --engine* || "$CL" == --renderer* || "$CL" == --ez* ) && "$CF" == "$CONF_DIR/defaults.conf" ]] && {
         echo "$CF: $CL: not allowed in the defaults (save it under a name: apksim config set NAME $CL)" >&2; exit 2; }
       case "$CL" in
         --config*|--no-defaults*|--plugin*|--es|--es[[:space:]]*|--watchface-apk*|--webview*|--allow-native*|--translate-arm64*) echo "$CF: $CL: not allowed in a saved file" >&2; exit 2 ;;
@@ -747,7 +747,7 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -ge 1 ]]; then
         --*[[:space:]]*)
           CV="${CL#*[[:space:]]}"; CV="${CV#"${CV%%[![:space:]]*}"}"
           # A second word after a flag must not introduce another launcher option.
-          case "$CV" in --engine|--ez|--es|--config|--no-defaults|--plugin|--watchface-apk|--webview|--allow-native|--translate-arm64) echo "$CF: $CV: not allowed in a saved file" >&2; exit 2 ;; esac
+          case "$CV" in --engine|--renderer|--ez|--es|--config|--no-defaults|--plugin|--watchface-apk|--webview|--allow-native|--translate-arm64) echo "$CF: $CV: not allowed in a saved file" >&2; exit 2 ;; esac
           CONF_ARGS+=("${CL%%[[:space:]]*}" "$CV") ;;
         --*) CONF_ARGS+=("$CL") ;;
         *) echo "$CF: expected --option [value], got: $CL" >&2; exit 2 ;;

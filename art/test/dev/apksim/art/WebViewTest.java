@@ -979,6 +979,7 @@ public final class WebViewTest {
           if (p === '/app/hello') e.respondWith(new Response('from-sw:' + p));
           else if (p === '/app/cached') e.respondWith(caches.match('/app/cached'));
           else if (p === '/app/upstream') e.respondWith(fetch('/api/sw-upstream'));
+          else if (p === '/app/foreign') e.respondWith(fetch('https://other.example.test/api/sw-upstream').catch(() => new Response('denied')));
           else if (p === '/app/blocked') e.respondWith(fetch('/api/unintercepted').catch(err => new Response('blocked:' + err.message)));
         });
         self.addEventListener('message', e => { e.source.postMessage('pong:' + e.data); });
@@ -1025,6 +1026,16 @@ public final class WebViewTest {
     expect("\"activated|true|from-sw:/app/hello|from-cache|sw-client-intercepted|pong:ping\"", eval("window.__swOut"));
     if (!swRequests.contains("https://sw.example.test/sw.js") || !swRequests.contains("https://sw.example.test/api/sw-upstream"))
       throw new AssertionError("ServiceWorkerClient.shouldInterceptRequest not invoked as expected: " + swRequests);
+
+    eval("window.__foreign = null; fetch('/app/foreign').then(r => r.text()).then(t => window.__foreign = t); 0");
+    awaitScript("window.__foreign !== null");
+    expect("\"denied\"", eval("window.__foreign"));
+    if (swRequests.stream().anyMatch(u -> u.startsWith("https://other.example.test/")))
+      throw new AssertionError("foreign worker request reached the interceptor");
+    expect("https://example.test", WebServiceWorkers.originOf("https://EXAMPLE.test:443/path"));
+    expect("https://example.test:8443", WebServiceWorkers.originOf("https://example.test:8443/path"));
+    if (WebServiceWorkers.originOf("http://example.test") != null || WebServiceWorkers.originOf("null") != null)
+      throw new AssertionError("untrusted worker origin accepted");
 
     // Navigate to a second page in scope: registered SW auto-boots as controller.
     web.loadDataWithBaseURL("https://sw.example.test/app/page2", "<p>page2</p>", "text/html", "utf-8", null);
@@ -1128,10 +1139,19 @@ public final class WebViewTest {
     until(() -> finished.contains("about:blank"), "about:blank loaded");
     eval(b, "location.href = URL.createObjectURL(new Blob(['<title>Two</title><p>two</p>'], {type:'text/html'})); 0");
     until(() -> finished.stream().anyMatch(u -> u.startsWith("blob:")), "blob page loaded");
+    Obj before = b.copyBackForwardList();
+    int index = (int) vm.call(before, "getCurrentIndex", "()I");
+    int size = (int) vm.call(before, "getSize", "()I");
     eval(b, "history.back(); 0");
     until(() -> finished.stream().filter("about:blank"::equals).count() >= 2,
         "history.back to about:blank (forcedWorkaround=" + forcedWorkaround + ")");
     expect("about:blank", b.getUrl());
+    Obj after = b.copyBackForwardList();
+    int newSize = (int) vm.call(after, "getSize", "()I");
+    int newIndex = (int) vm.call(after, "getCurrentIndex", "()I");
+    if (size != newSize || newIndex != index - 1 || b.canGoBack() != (index > 1) || !b.canGoForward())
+      throw new AssertionError("blob Back changed history " + index + "/" + size + " -> " + newIndex + "/" + newSize
+          + " forced=" + forcedWorkaround);
     b.destroy();
   }
 
