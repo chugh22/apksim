@@ -64,6 +64,64 @@ public final class HostArmTest {
     check((byte) 4, file[0]);
   }
 
+  /** What malloc hands out again is empty, as the engine leaves out the zeros at the end of what it writes. */
+  private static void zeroed(ArmMemory mem) {
+    for (int size : new int[]{40, 5_000, 70_000, 3_000_000}) {
+      for (int alignment : new int[]{16, 4096}) {
+        long[] used = new long[20];
+        for (int i = 0; i < used.length; i++) mem.fill(used[i] = mem.allocateAligned(size, alignment), size, 0xAB);
+        for (long at : used) mem.free(at);
+        for (int i = 0; i < used.length; i++) {
+          used[i] = mem.allocateAligned(size, alignment);
+          for (byte b : mem.get(used[i], size)) if (b != 0) throw new AssertionError(size + " bytes are not empty");
+        }
+        for (long at : used) mem.free(at);
+      }
+    }
+  }
+
+  /** An app may give back or protect a part of a mapping that the engine reads whole at each call. */
+  private static void parts(ArmRuntime rt) {
+    ArmMemory mem = rt.mem;
+    long unmap = mem.host.symbol(-1, "munmap"), protect = mem.host.symbol(-1, "mprotect"), advise = mem.host.symbol(-1, "madvise");
+    byte[] file = new byte[100_000];
+    Arrays.fill(file, (byte) 1);
+    long map = mem.allocateShared(file);
+    check(0L, rt.function(unmap, map, 65536) & 0xffffffffL);
+    check(0L, rt.function(unmap, map + 65536, 4096) & 0xffffffffL);
+    check(0L, rt.function(protect, map, 100_000, 0) & 0xffffffffL);
+    check(0xffffffffL, rt.function(protect, map, 4096, 5) & 0xffffffffL); // executable
+    check(0L, rt.function(advise, map, 100_000, 4) & 0xffffffffL); // MADV_DONTNEED keeps what is shared
+    check(0xffffffffL, rt.function(unmap, map - 16384, 32768) & 0xffffffffL);
+    mem.write(map + 99_999, 1, 6);
+    mem.sync();
+    check((byte) 6, file[99_999]);
+    check((byte) 1, file[0]);
+    mem.free(map);
+    mem.sync();
+    // Memory of the app's own is not concerned.
+    long own = rt.function(mem.host.symbol(-1, "mmap"), 0, 65536, 3, 0x22, -1, 0);
+    mem.write(own + 60_000, 1, 1);
+    check(0L, rt.function(protect, own, 65536, 1) & 0xffffffffL);
+    check(0L, rt.function(unmap, own, 65536) & 0xffffffffL);
+  }
+
+  /** An app started again and again in one process. What each held of the process stays, so later ones are interpreted. */
+  private static void many() throws Exception {
+    int interpreted = 0;
+    for (int i = 0; i < 300 && interpreted < 3; i++) {
+      Apk apk = Apk.read(APK);
+      Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+      vm.natives.enable(APK);
+      if (vm.natives.armRuntime().host == null) interpreted++;
+      vm.natives.load("sensor");
+      check("Sensor", vm.callStatic(MAIN, "label", "(Ljava/lang/String;)Ljava/lang/String;", "rosneS"));
+      vm.threads.close();
+      if (interpreted == 1) System.out.println("HostArmTest: " + i + " more apps ran natively in one process");
+    }
+    if (interpreted == 0) throw new AssertionError("no limit reached: is a closed VM's library unloaded now?");
+  }
+
   private static WeakReference<Vm> ended() throws Exception {
     Vm vm = vm();
     // Not calibrate, after which either way of running a library leaves a closed VM reachable.
@@ -84,6 +142,8 @@ public final class HostArmTest {
     check(0L, first.elf.symbol(first.elf.load("offset"), "nothing"));
     if (!first.elf.where(a).startsWith("liboffset.so+0x")) throw new AssertionError(first.elf.where(a));
     memory(first.mem);
+    zeroed(first.mem);
+    parts(first);
     one.threads.close();
     calls(two); // the other goes on
     // A direct buffer is the memory itself.
@@ -98,6 +158,7 @@ public final class HostArmTest {
     WeakReference<Vm> gone = ended();
     for (int i = 0; i < 50 && gone.get() != null; i++) { System.gc(); Thread.sleep(20); }
     if (gone.get() != null) throw new AssertionError("a closed VM is held");
+    many();
     System.out.println("HostArmTest: passed");
   }
 }

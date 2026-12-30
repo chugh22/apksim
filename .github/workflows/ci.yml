@@ -996,10 +996,13 @@ jobs:
           done
           art/kit/build.sh --check
           scripts/build-art.sh
-          # Virtual runners may have no GPU. A library failure on a Metal Mac must fail the test.
-          APKSIM_TEST_ART_METAL=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? 0 : 1)')
+          # A virtual runner has no GPU or a paravirtual one, on which ART draws in software. On Apple's, Metal must work.
+          APKSIM_TEST_ART_METAL=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? 1 : 0)')
           export APKSIM_TEST_ART_METAL
           python3 scripts/art-check.py
+      - name: ART runs an ARM64-only APK's libraries on the processor
+        if: ${{ !cancelled() }}
+        run: python3 scripts/art-arm64-check.py
       - name: ART WebView file and navigation callbacks
         if: ${{ !cancelled() }}
         run: python3 scripts/art-guest-check.py --webview-callbacks-only

@@ -32,6 +32,7 @@ public interface ArmHost {
   long loader();
   long stub(int index);
   /** In a module and what it needs, or in every library if {@code module} is 0. */
+  /** In a library, in all of them (0), or what an import of that name is given (-1). */
   long symbol(long module, String name);
   String where(long address);
   String maps();
@@ -42,7 +43,7 @@ public interface ArmHost {
   boolean protect(long base, long size, int protection);
   boolean unmap(long base, long size);
   /** Whether munmap and msync of this address come to the engine. */
-  boolean shared(long base, boolean on);
+  boolean shared(long base, long size);
   long address(ByteBuffer direct);
   ByteBuffer buffer(long address, long size);
 }

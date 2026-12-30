@@ -32,7 +32,7 @@ public final class HostBridge implements ArmHost {
   @Override public long map(long hint, long size, boolean fixed) { return map0(hint, size, fixed); }
   @Override public boolean protect(long base, long size, int protection) { return protect0(base, size, protection); }
   @Override public boolean unmap(long base, long size) { return unmap0(base, size); }
-  @Override public boolean shared(long base, boolean on) { return shared0(base, on); }
+  @Override public boolean shared(long base, long size) { return shared0(base, size); }
   @Override public long address(ByteBuffer direct) { return address0(direct); }
   @Override public ByteBuffer buffer(long address, long size) { return buffer0(address, size); }
 
@@ -50,7 +50,7 @@ public final class HostBridge implements ArmHost {
   private static native long map0(long hint, long size, boolean fixed);
   private static native boolean protect0(long base, long size, int protection);
   private static native boolean unmap0(long base, long size);
-  private static native boolean shared0(long base, boolean on);
+  private static native boolean shared0(long base, long size);
   private static native long address0(ByteBuffer direct);
   private static native ByteBuffer buffer0(long address, long size);
 }

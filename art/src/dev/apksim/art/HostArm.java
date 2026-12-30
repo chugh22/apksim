@@ -23,6 +23,8 @@ import java.util.zip.ZipFile;
 final class HostArm implements ArmHost.Calls {
   private static final String PREFIX = "lib/arm64-v8a/";
   private static final int REGISTERS = 128, SPILL = 256 * 8;
+  private static final String FULL = "earlier apps of this process have used up its thread keys";
+  private static volatile boolean full;
   final ArmHost bridge;
   private final Path folder;
   private final long error; // where the loader says why it failed
@@ -65,6 +67,7 @@ final class HostArm implements ArmHost.Calls {
   static HostArm prepare(GuestNatives natives, Path apk, boolean moveSharedData) {
     Path library = library();
     if (library == null) return interpret("this installation has no runtime/libartelf.dylib (scripts/build-native.sh)");
+    if (full) return interpret(FULL);
     Path folder = null;
     boolean ready = false;
     try (ZipFile zip = new ZipFile(apk.toFile())) {
@@ -97,6 +100,9 @@ final class HostArm implements ArmHost.Calls {
           + (Boolean.getBoolean("apksim.sandbox") ? ", inside the sandbox" : ""));
       ready = true;
       return made;
+    } catch (IllegalStateException e) { // start0: what a closed VM's libraries hold does not come back
+      full = true;
+      return interpret(FULL);
     } catch (Exception | LinkageError e) {
       return interpret("the native loader does not start: " + e);
     } finally {

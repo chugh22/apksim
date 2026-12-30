@@ -81,7 +81,8 @@ static void thread_end(void *count) {
   (*vm)->DetachCurrentThread(vm);
   t_env = NULL;
 }
-static void make_end_key(void) { pthread_key_create(&end_key, thread_end); }
+static int end_key_error;
+static void make_end_key(void) { end_key_error = pthread_key_create(&end_key, thread_end); }
 
 // A thread native code made is attached at its first call into the engine, as a daemon: the VM does not wait for it.
 static JNIEnv *env_here(void) {
@@ -308,23 +309,33 @@ static _Atomic(Range) engine_munmap, engine_msync;
 
 // Mappings of what the engine keeps in Java arrays (files, shared memory). Their end and msync go to it.
 enum { SHARED = 1024 };
-static uintptr_t shared_maps[SHARED];
+static struct { uintptr_t at; size_t size; } shared_maps[SHARED];
 static _Atomic int shared_count;
 static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
-static int is_shared(uintptr_t base) {
-  if (!atomic_load(&shared_count)) return 0;
-  int found = 0;
+// Which of them [at, at + n) has something of: none, all of one, a part of one, or something outside as well.
+enum { APART, WHOLE, PART, ACROSS };
+static int in_shared(void *at, size_t n) {
+  if (!atomic_load(&shared_count)) return APART;
+  uintptr_t from = (uintptr_t)at, page = (uintptr_t)getpagesize() - 1, to = from + n;
+  if (to < from) to = UINTPTR_MAX;
+  int found = APART;
   pthread_mutex_lock(&shared_lock);
-  for (int i = 0; i < SHARED && !found; i++) found = shared_maps[i] == base;
+  for (int i = 0; i < SHARED && !found; i++) {
+    uintptr_t base = shared_maps[i].at, used = base + ((shared_maps[i].size + 4095) & ~4095UL), end = (base + shared_maps[i].size + page) & ~page;
+    if (!base || to <= base || from >= end) continue;
+    found = from == base && to >= used && to <= end ? WHOLE : from >= base && to <= end ? PART : ACROSS;
+  }
   pthread_mutex_unlock(&shared_lock);
   return found;
 }
-JNIEXPORT jboolean JNICALL Java_dev_apksim_art_HostBridge_shared0(JNIEnv *env, jclass c, jlong base, jboolean on) {
+JNIEXPORT jboolean JNICALL Java_dev_apksim_art_HostBridge_shared0(JNIEnv *env, jclass c, jlong base, jlong size) {
+  int on = size > 0;
   int done = 0;
   pthread_mutex_lock(&shared_lock);
   for (int i = 0; i < SHARED && !done; i++) {
-    if (shared_maps[i] != (on ? 0 : (uintptr_t)base)) continue;
-    shared_maps[i] = on ? (uintptr_t)base : 0;
+    if (shared_maps[i].at != (on ? 0 : (uintptr_t)base)) continue;
+    shared_maps[i].at = on ? (uintptr_t)base : 0;
+    shared_maps[i].size = (size_t)size;
     atomic_fetch_add(&shared_count, on ? 1 : -1);
     done = 1;
   }
@@ -332,17 +343,30 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_art_HostBridge_shared0(JNIEnv *env, j
   return (jboolean)done;
 }
 
+static int fail_with(int host) { bionic_set_errno(host); return -1; }
 static void *art_mmap(void *a, size_t n, int prot, int flags, int fd, off_t off) {
+  if (flags & 0x10 && in_shared(a, n)) return fail_with(ENOMEM), MAP_FAILED;  // MAP_FIXED over one
   return (flags & 0x20 ? atomic_load(&own_mmap) : atomic_load(&engine_mmap))(a, n, prot, flags, flags & 0x20 ? -1 : fd, off);
 }
-static int fail_with(int host) { bionic_set_errno(host); return -1; }
+// The engine copies a whole mapping at each call, so all of it stays readable and writable until all of it goes: a part
+// that the app unmaps or protects stays as it is.
 static int art_munmap(void *a, size_t n) {
-  if (is_shared((uintptr_t)a)) return atomic_load(&engine_munmap)(a, n, 0);
+  switch (in_shared(a, n)) {
+    case WHOLE: return atomic_load(&engine_munmap)(a, n, 0);
+    case PART: return (uintptr_t)a & 4095 || !n ? fail_with(EINVAL) : 0;
+    case ACROSS: return fail_with(EINVAL);
+  }
   return munmap(a, n) ? fail_with(errno) : 0;
 }
 static int art_msync(void *a, size_t n, int flags) {
-  return is_shared((uintptr_t)a) ? atomic_load(&engine_msync)(a, n, flags) : 0;
+  return in_shared(a, n) ? atomic_load(&engine_msync)(a, n, flags) : 0;
 }
+static _Atomic(Range) own_mprotect, own_madvise;
+static int art_mprotect(void *a, size_t n, int prot) {
+  if (!in_shared(a, n)) return atomic_load(&own_mprotect)(a, n, prot);
+  return prot & PROT_EXEC ? fail_with(EACCES) : (uintptr_t)a & 4095 ? fail_with(EINVAL) : 0;
+}
+static int art_madvise(void *a, size_t n, int advice) { return in_shared(a, n) ? 0 : atomic_load(&own_madvise)(a, n, advice); }
 
 void *bionic_own_lookup(const char *name);  // bionic.c's, with its errno
 void *bionic_lookup(const char *name) {
@@ -358,6 +382,14 @@ void *bionic_lookup(const char *name) {
   if (!strcmp(name, "msync")) {
     if (!atomic_load(&engine_msync)) atomic_store(&engine_msync, (Range)resolve(name, ART_LAST));
     return (void *)art_msync;
+  }
+  if (!strcmp(name, "mprotect")) {
+    if (!atomic_load(&own_mprotect)) atomic_store(&own_mprotect, (Range)bionic_own_lookup(name));
+    return (void *)art_mprotect;
+  }
+  if (!strcmp(name, "madvise")) {
+    if (!atomic_load(&own_madvise)) atomic_store(&own_madvise, (Range)bionic_own_lookup(name));
+    return (void *)art_madvise;
   }
   void *p = resolve(name, ART_FIRST);
   if (p == ART_NONE) return NULL;
@@ -413,7 +445,25 @@ int aaudio_enabled(void) { return 0; }
 
 // ---------------------------------------------------------------- the engine's other questions
 
+// This copy of the library, its app's libraries and the app itself make thread keys, of which a process has about 500, and
+// a closed VM's stay. Android lets an app have 128.
+enum { KEYS = 160 };
+static int keys_left(void) {
+  pthread_key_t keys[KEYS];
+  int n = 0;
+  while (n < KEYS && !pthread_key_create(&keys[n], NULL)) n++;
+  for (int i = 0; i < n; i++) pthread_key_delete(keys[i]);
+  return n == KEYS;
+}
+
 JNIEXPORT void JNICALL Java_dev_apksim_art_HostBridge_start0(JNIEnv *env, jclass c, jstring dir, jboolean move) {
+  if (keys_left()) pthread_once(&end_once, make_end_key);
+  else end_key_error = EAGAIN;
+  if (end_key_error) {
+    jclass type = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    if (type) (*env)->ThrowNew(env, type, "this process has too few thread keys left");
+    return;
+  }
   (*env)->GetJavaVM(env, &vm);
   bridge = (*env)->NewGlobalRef(env, c);
   if (!(enter_method = (*env)->GetStaticMethodID(env, c, "enter", "(IJ)V")) ||
@@ -435,7 +485,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_art_HostBridge_loader0(JNIEnv *env, jcla
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_art_HostBridge_symbol0(JNIEnv *env, jclass c, jlong module, jstring name) {
   const char *text = (*env)->GetStringUTFChars(env, name, NULL);
-  void *p = module ? elf_find_in_group((Module *)module, text) : elf_find_global(text);
+  void *p = module == -1 ? bionic_lookup(text) : module ? elf_find_in_group((Module *)module, text) : elf_find_global(text);
   (*env)->ReleaseStringUTFChars(env, name, text);
   return (jlong)p;
 }
@@ -493,8 +543,11 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_art_HostBridge_refuses0(JNIEnv *env, j
 // Memory that native code may free, and the other way about.
 JNIEXPORT jlong JNICALL Java_dev_apksim_art_HostBridge_malloc0(JNIEnv *env, jclass c, jlong size, jlong alignment) {
   void *p = NULL;
-  if (alignment <= 16) p = malloc(size ? (size_t)size : 1);
-  else if (posix_memalign(&p, (size_t)alignment, size ? (size_t)size : 1)) p = NULL;
+  size_t n = size ? (size_t)size : 1;
+  // Zeroed, as the interpreter's memory is: the engine writes strings and structures without their last zeros.
+  if (alignment <= 16) p = calloc(1, n);
+  else if (posix_memalign(&p, (size_t)alignment, n)) p = NULL;
+  else memset(p, 0, n);
   return (jlong)p;
 }
 JNIEXPORT void JNICALL Java_dev_apksim_art_HostBridge_free0(JNIEnv *env, jclass c, jlong p) { free((void *)p); }

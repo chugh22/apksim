@@ -1848,7 +1848,10 @@ static char *tls_block(Module *m) {
   if (!m->tls_key_ready) {
     pthread_mutex_lock(&load_lock);
     if (!m->tls_key_ready) {
-      pthread_key_create(&m->tls_key, NULL);
+      if (pthread_key_create(&m->tls_key, NULL)) {
+        dprintf(bionic_log_fd(), "[apksim] no thread key is left for the thread-local variables of %s\n", m->name);
+        abort();
+      }
       m->tls_key_ready = 1;
     }
     pthread_mutex_unlock(&load_lock);

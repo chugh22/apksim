@@ -91,8 +91,11 @@ belong to the default engine (its JNI bridge, windows, GL, assets, audio). `artb
 - **Signals:** `bionic_signals.c` remembers handlers and answers `sigaction`, as in the default engine. HotSpot's own are the ones installed.
 - **Shared mappings** of guest files are `ArmMemory.Alias`: the Java array, a native copy and a snapshot, merged by
   `sync()` at each call boundary. Only bytes that differ from the snapshot move, so both sides can write to one page.
+  All of a mapping is read then, so unmapping or protecting a part of one succeeds and changes nothing (`in_shared`).
+- **Memory the engine allocates is zeroed**, as the interpreter's is: its strings and structures leave out their last zeros.
 - **Each VM has its own copy** of the dylib and a class loader for it, since the loader's tables are static. The copies
-  are in a temporary folder of the launch.
+  are in a temporary folder of the launch. A closed VM's copy stays loaded, with its thread keys (a process has about 500). When
+  fewer than 160 are left, after some 110 small apps, `start0` refuses and later apps of the process are interpreted.
 
 `HostArm.prepare` decides before any code runs. It extracts the libraries and asks `elf_refuses` about each: the page layout,
 with a dry run of `--move-shared-data` on a scratch copy, and a Go build ID. One refusal and the whole app is interpreted, with
@@ -102,7 +105,7 @@ library could connect past the engine. Child DEX loaders keep the interpreter's 
 The way is a property of the VM, so a check can hold both to the same answers: `NativeWay.enable` in the Java tests
 follows `-Dapksim.art.test.native=true` and fails if the libraries ran the other way.
 
-Checked on an Apple silicon Mac: `HostArmTest` (JNI both ways, two VMs, shared arrays, bad addresses), the native and input fixtures, the
+Checked on an Apple silicon Mac: `HostArmTest` (JNI both ways, two VMs, shared arrays and parts of them, bad addresses, apps until the thread keys run out), the native and input fixtures, the
 sample's loader, descriptor, bitmap and EGL tests (`art-guest-check.py --native-arm64`), a Flutter app and two release apps
 of the corpus. In one run each on a busy Mac the Flutter app's first frame took 5.8 s natively and 20 s interpreted.
 

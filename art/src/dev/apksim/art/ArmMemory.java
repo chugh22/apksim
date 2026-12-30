@@ -398,7 +398,7 @@ final class ArmMemory {
       for (Alias a : aliases) if (a.bytes == bytes) { a.uses++; return a.address; }
       long address = host.map(0, Math.max(1, bytes.length), false);
       if (address == -1) throw new IllegalArgumentException("ARM64 shared mapping space exhausted");
-      if (!host.shared(address, true)) {
+      if (!host.shared(address, Math.max(1, bytes.length))) {
         host.unmap(address, Math.max(1, bytes.length));
         throw new IllegalArgumentException("ARM64 shared mapping space exhausted");
       }
@@ -415,7 +415,7 @@ final class ArmMemory {
         sync(a);
         if (--a.uses == 0) {
           aliases.remove(a);
-          host.shared(address, false);
+          host.shared(address, 0);
           host.unmap(address, Math.max(1, a.bytes.length));
         }
         return true;

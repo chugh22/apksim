@@ -16,7 +16,11 @@ want "docs/linux-docker.md README.md website/mkdocs.yml" ""
 want "runtime/src/main/java/dev/apksim/serve/Serve.java" "code startup"
 want "docs/linux-docker.md runtime/src/main/java/dev/apksim/serve/Serve.java" "code startup"
 want "runtime/src/main/java/dev/apksim/dex/ClassTranslator.java" "code startup affected cpu"
-want "native/elfloader.c" "code startup arm64 loader flutter"
+want "native/jnibridge.c" "code startup arm64 loader flutter"
+for f in native/{artbridge,elfloader,bionic,rawsyscalls,crashnotes}.c native/altstack.h; do  # ART's native bridge too
+  exists "$f"
+  want "$f" "code startup arm64 loader flutter package"
+done
 want "scripts/native-tmpfile-check.c" "code loader"
 want "scripts/native-maps-check.c" "code loader"
 # Cross-engine checks and the installed Mac package.
