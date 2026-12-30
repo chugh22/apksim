@@ -144,7 +144,7 @@ final class GuestSurface {
     } else {
       for (int y = 0; y < h; y++) System.arraycopy(argb, y * stride, out, y * w, w);
     }
-    if (sink instanceof Surfaces.Texture view) view.posted(frame, pictures);
+    if (sink instanceof Surfaces.Texture view) { POSTED.increment(); view.posted(frame, pictures); }
     else posted(frame, timestamp);
   }
 
