@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sourced by the launcher for `--engine art` on a Mac. Its sandbox-exec profile (docs/internals/launch.md, "The ART
 # sandbox"). Later rules win. The sandbox matches real paths in the disk's own letter case, which /bin/realpath prints.
-# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE, TEST_APK and ART_GLES.
+# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE, TEST_APK, ART_GLES and ART_RENDERER.
 # OPTIONs are the -D properties its option loop made. It sets ART_SANDBOX (the
 # command in front of java) and ART_PROPS, and moves to /.
 
@@ -242,6 +242,14 @@ art_sandbox() {
     (require-not (subpath \"$home\")) (require-not (subpath \"$root\")) (require-not (subpath \"$state\"))))))"
   [[ -z "$rec" || -n "$control" ]] || rw="$rw
 (allow file-write* (require-all (regex #\"([.]apkrec|/[.]apksim-rec-[^/]+[.]tmp)\$\") (vnode-type REGULAR-FILE) (subpath \"$state/screenshots\")))"
+  # Metal's compiled shaders. Without them each launch compiles ANGLE's library again: seconds. macOS keeps them by the
+  # program's identifier, which has "java" in it for every JDK. Files and folders only, no links. Not for --renderer software, which opens no GPU.
+  local ucache=""
+  [[ "${ART_RENDERER:-}" == software ]] || ucache="$(/usr/bin/getconf DARWIN_USER_CACHE_DIR 2>/dev/null)" || ucache=""
+  ucache="${ucache%/}"
+  [[ "$ucache" != /var/folders/* || "$ucache" == *[\"\\]* ]] || rw="$rw
+(allow file-write* (require-all (regex #\"^/private/var/folders/[^/]+/[^/]+/C/([^/]*java[^/]*|[^/]*java[^/]*/com[.]apple[.]metal(/.*)?)\$\")
+  (subpath \"/private$ucache\") (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))"
   # WebKit compiles the rules that keep a page offline in the user's temporary folder, whatever TMPDIR says.
   [[ -z "$ART_WEBVIEW" ]] || rw="$rw
 (allow file-read* file-write* (require-all (vnode-type REGULAR-FILE)

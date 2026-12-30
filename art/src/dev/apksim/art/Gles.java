@@ -39,34 +39,36 @@ abstract class Gles {
   abstract void release(SoftwareEgl.Surface s);
   abstract String name();
 
-  private static Gles found;
-  private static boolean looked;
-  // The control thread must never wait on the EGL initialization lock to report progress.
+  // Read without the lock: the first context may hold it for as long as Metal's compiler takes.
+  private static volatile Gles found;
+  private static volatile boolean looked;
   private static volatile String report;
 
   /** The GPU's OpenGL ES, or null. The first context looks for it. */
   static Gles get() {
     if (Gpu.chosen() == Gpu.Renderer.SOFTWARE) return null;
+    if (looked) return found;
     synchronized (Gles.class) {
       if (looked) return found;
-      looked = true;
+      long start = System.nanoTime();
       report = "gles=initializing";
       try {
         found = opened = (Gles) Class.forName("dev.apksim.art.Angle").getDeclaredConstructor().newInstance();
         report = "gles=metal glesDevice=" + found.name().replace(' ', '_');
-        System.err.println("[apksim] art: OpenGL ES on " + found.name());
+        System.err.println("[apksim] art: OpenGL ES on " + found.name() + ", ready in " + (System.nanoTime() - start) / 1_000_000 + " ms");
       } catch (ReflectiveOperationException | LinkageError e) {
         Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
         String why = cause instanceof ClassNotFoundException ? "built without a JDK 22 or newer" : String.valueOf(cause.getMessage());
         report = "gles=software glesReason=" + why.replace(' ', '_');
         System.err.println("[apksim] art: OpenGL ES in software: " + why);
       }
+      looked = true;
       return found;
     }
   }
 
-  private static Gles opened; // also after a failure: what it made still has to be freed
-  static synchronized Gles opened() { return opened; }
+  private static volatile Gles opened; // also after a failure: what it made still has to be freed
+  static Gles opened() { return opened; }
 
   /** New contexts use software. Existing contexts keep their backend until their own swap fails. */
   static synchronized void failed(String reason) {
@@ -76,16 +78,14 @@ abstract class Gles {
     report = "gles=software glesReason=" + reason.replace(' ', '_');
   }
 
-  private static Set<String> table;
+  private static final class Table {
+    static final Set<String> NAMES = new java.util.HashSet<>();
+    static { for (String line : table()) NAMES.add(line.substring(0, line.indexOf(' '))); }
+  }
 
   /** Whether an address can be given out for a function that software contexts lack. Does not open the library. */
-  static synchronized boolean offers(String name) {
-    if (Gpu.chosen() == Gpu.Renderer.SOFTWARE || (looked ? found == null : library() == null)) return false;
-    if (table == null) {
-      table = new java.util.HashSet<>();
-      for (String line : table()) table.add(line.substring(0, line.indexOf(' ')));
-    }
-    return table.contains(name);
+  static boolean offers(String name) {
+    return Gpu.chosen() != Gpu.Renderer.SOFTWARE && Table.NAMES.contains(name) && (looked ? found != null : library() != null);
   }
 
   /** gles.txt without its comments. */
