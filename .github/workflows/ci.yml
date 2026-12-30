@@ -976,13 +976,29 @@ jobs:
       - name: Local service plugins and per-test teardown
         if: ${{ !cancelled() }}
         run: scripts/service-plugin-check.sh
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: wearapp
+          path: testapks/wearapp/build/outputs/apk
       - name: ART interpreter, framework and fixture tests
         env:
           APKSIM_TEST_ART_WEBVIEW: "1"
         if: ${{ !cancelled() }}
         run: |
+          # The artifact flattens the face APKs. LauncherTest uses Gradle's module layout.
+          wear=testapks/wearapp
+          test -s "$wear/build/outputs/apk/debug/wearapp-debug.apk"
+          for face in watchface formatface; do
+            test -s "$wear/build/outputs/apk/$face-debug.apk"
+            mkdir -p "$wear/$face/build/outputs/apk/debug"
+            cp "$wear/build/outputs/apk/$face-debug.apk" "$wear/$face/build/outputs/apk/debug/"
+          done
           art/kit/build.sh --check
           scripts/build-art.sh
+          # Virtual runners may have no GPU. A library failure on a Metal Mac must fail the test.
+          APKSIM_TEST_ART_METAL=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? 0 : 1)')
+          export APKSIM_TEST_ART_METAL
           python3 scripts/art-check.py
       - name: ART WebView file and navigation callbacks
         if: ${{ !cancelled() }}

@@ -158,7 +158,7 @@ or `watchface ambient on burnin` to exercise its ambient layout. Use `tile list`
 to open a tile, and `complication list`, `complication show SERVICE` and `complication refresh` to
 inspect data from the app. The built-in renderer supports a subset of ProtoLayout and Watch Face Format.
 The built-in Glance Wear renderer handles rounded containers, background colors, text and pending-intent
-taps. Use a renderer plugin for complex vector, canvas and bitmap operations. Interactive AndroidX
+taps. This player lays out text in equal rows. Use a renderer plugin for complex vector, canvas and bitmap operations. Interactive AndroidX
 canvas faces can receive style, ambient, complication and touch updates through the control service.
 
 For Wear, a plugin can implement `TileRenderer` and register it with `addTileRenderer`.
@@ -540,6 +540,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   and `fetch()` calls route through `ServiceWorkerClient.shouldInterceptRequest` and honor
   `ServiceWorkerWebSettings.getBlockNetworkLoads()`. The adapter supports same-origin JavaScript `fetch()` only. Cross-origin worker
   requests are rejected before interception, and `credentials: "omit"` disables cookie exchange.
+  With WebView networking off, unhandled worker requests also stay offline for loopback URLs.
+  App interceptors can still serve local responses.
   HTML elements that load their own resources bypass it. It has no separate worker thread, Push or Background Sync.
   `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
   `WebMessagePort` transfer to and from JavaScript (`window.onmessage` and `event.ports`), and

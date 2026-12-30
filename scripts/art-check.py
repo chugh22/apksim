@@ -96,8 +96,9 @@ def test_jar(tmp):
             tests.append("ComposeTest")
     font_env = font_test_env(tmp)
     for test in tests:
+        required = ["-Dgpu.required=true"] if test == "GpuTest" and os.environ.get("APKSIM_TEST_ART_METAL") == "1" else []
         extra = [COMPOSE] if test in ("FrameworkTest", "GuestFilesTest", "ComposeTest", "TimerTest", "DatabaseTest") and COMPOSE.exists() else []
-        subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
+        subprocess.run([java, "@art/jvm.options", *required, "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art." + test, *extra], check=True, timeout=90,
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)
     for hot in 0, 1:  # Only the interpreter, then only translated code. The runs above mix them.
