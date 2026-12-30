@@ -12,6 +12,18 @@ import java.util.function.Predicate;
 public interface PluginContext {
   Application application();
 
+  /** Optional ART extension. Built-in commands take precedence. The handler receives the argument string. */
+  default void addControlCommand(String verb, java.util.function.Function<String, String> handler) {
+    throw new UnsupportedOperationException("custom control commands");
+  }
+
+  record ActivityReply(int code, Intent data) {}
+
+  /** Optional ART extension. Answer an unresolved external startActivityForResult. Return null to decline. */
+  default void addActivityResultHandler(java.util.function.Function<Intent, ActivityReply> handler) {
+    throw new UnsupportedOperationException("external activity results");
+  }
+
   /** Make a simulated package and its services visible to PackageManager. */
   void addPackage(PackageInfo info, List<ResolveInfo> services);
 

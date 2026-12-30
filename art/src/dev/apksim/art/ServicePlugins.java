@@ -117,6 +117,7 @@ public final class ServicePlugins implements AutoCloseable {
     void writeBinderHandle(BinderHandle handle);
     void writeExceptionValue(RuntimeException exception);
   }
+  public record ActivityReply(int code, Request data) {}
   public interface Adapter extends AutoCloseable {
     void configure(ServicePlugins host, List<Path> paths) throws IOException;
     void install(String packageName);
@@ -127,6 +128,8 @@ public final class ServicePlugins implements AutoCloseable {
     List<Service> services(String pkg);
     List<Service> query(Request request);
     Binding bind(Request request);
+    String command(String verb, String arg);
+    ActivityReply activity(Request request);
     @Override void close();
   }
 
@@ -377,6 +380,14 @@ public final class ServicePlugins implements AutoCloseable {
     AutoCloseable reg = Broadcasts.of(current).registerHost(action, intent -> onReceive.accept(Request.from(this, intent)));
     trackCleanup(reg);
     return reg;
+  }
+
+  String command(String verb, String arg) { return adapter.command(verb, arg); }
+
+  Framework.Result activity(Obj intent, int request) {
+    ActivityReply reply = adapter.activity(Request.from(this, intent));
+    return reply == null ? null : new Framework.Result(request, reply.code(),
+        reply.data() == null ? null : toGuestIntent(vm, reply.data()));
   }
 
   public boolean startAppActivity(Request request) {

@@ -3,8 +3,8 @@
 # from its default process, what a device guarantees across an app's processes, and logs each. Run here with --processes
 # declared and a saved launch option that only the launch itself may take, where all must pass. A permission granted and
 # revoked later, changes to the device (theme, locale, network, settings...) and one that --broadcast sends must reach the other process, and no process may be left once the app has quit.
-# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default; ACTIVITIES_HERE=1 for an
-# engine that runs every activity in the default process, as art-processes-check.py has it: the checks of theirs are left out)
+# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default; ART_ENGINE=1
+# runs the same in-app activity tests and leaves the driver and screenshot checks to art-processes-check.py)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -15,7 +15,7 @@ CONFIG="$(mktemp -d)"
 trap 'kill "$PID" 2>/dev/null; rm -rf "$LOG" "$CONFIG"' EXIT
 echo "--fresh" > "$CONFIG/defaults.conf"  # emptied again as another process starts, the data would go under the app
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --permissions grant --clock 2024-02-03T04:05:06Z --control auto --data-slots processcheck \
-  --broadcast "dev.apksim.processes.SHELL;es:text=sent" ${ACTIVITIES_HERE:+--ez activities_here true} "$APK" > "$LOG" 2>&1 &
+  --broadcast "dev.apksim.processes.SHELL;es:text=sent" "$APK" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 720); do
   grep -q "Processes: DONE" "$LOG" && break
@@ -130,7 +130,7 @@ reaches "locking the screen" "lock" "dev.apksim.processes=325, dev.apksim.proces
 reaches "unlocking the screen" "unlock" "dev.apksim.processes=100, dev.apksim.processes:remote=300" "$IMPORTANCE"
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
-if [ -z "${ACTIVITIES_HERE:-}" ]; then  # to OTHERS=
+if [ -z "${ART_ENGINE:-}" ]; then  # to OTHERS=
 # autofill off: the other processes look for their own activities' sign-ins.
 python3 "$HERE/drive.py" "$PORT" "autofill off" "wait 1000" > /dev/null
 if grep -q "remote\] .*control .*autofill off$" "$LOG"; then echo "PASS autofill off reaches the other process"; else FAILED=1; echo "FAIL autofill off stays here"; fi
@@ -360,7 +360,7 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 if [[ -n "$LEFT" ]]; then FAILED=1; echo "FAIL processes left after the app ended:$LEFT"; else echo "PASS no process is left after the app ended"; fi
-if [ -z "${ACTIVITIES_HERE:-}" ]; then
+if [ -z "${ART_ENGINE:-}" ]; then
 # An app that starts with an activity of another process: its first frame has that one's picture, and the same start again finds it.
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --snapshot --processes declared --control auto --data-slots processcheck \
   --no-autofill --anr-timeout 9 --nav-bar off --max-fps 60 \

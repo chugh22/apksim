@@ -91,9 +91,17 @@ for reconnection. `LastingEligibility` alternates both kinds of refusal with suc
 An explicit `--plugin` opens the sibling `work/art-plugin.jar` in a loader private to the run.
 `dev.apksim.art.ServicePlugins` has no dependency on host Android types. The adapter in `art/plugin/`
 supplies the API 1 interfaces and a small Android API for Java plugins. Each selected JAR has its own
-loader with the JDK platform as parent. Only Android and plugin API types are shared. This isolates
+loader with the JDK platform as parent. The adapter shares Android and plugin API types and the public Android JSON classes by name.
+The build compiles the kit's JSON sources into the adapter only. Libraries in `android.support`,
+`android.arch`, `android.databinding` and extra classes such as `org.json.XML` stay private. This isolates
 dependencies. Plugin code is trusted host Java and can use host files and networking even if the
 guest runs with `--no-network`.
+
+On ART, `PluginContext.addControlCommand` registers a fallback verb and
+`addActivityResultHandler` registers an ordered handler for unresolved external activities.
+Both registrations close after install and are cleared at reset. The adapter converts Intent fields
+and extras through the service bridge. The main queue delivers a reply to the original caller.
+`ArtExtensions` and `ServicePluginTest` check the JSON loader, command precedence and results over four guests.
 
 `Framework.application` installs the plugins after attach and before providers. `Packages` and
 `Services` consult the same registry that a Java plugin sees. Discovery calls the matcher, binding

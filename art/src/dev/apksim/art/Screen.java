@@ -33,6 +33,9 @@ final class Screen {
   Obj resultData;
   ArtManifest.Info info;
   Screen caller;
+  int processId;
+  Obj remote; // process Binder, only on the hub's stand-in
+  boolean remoteEnded;
   Screen parent; // an embedded activity lives in a parent's content, outside the task stack
   boolean childDestroyed;
   final ArrayDeque<Framework.Result> results = new ArrayDeque<>();

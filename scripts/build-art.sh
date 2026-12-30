@@ -42,7 +42,7 @@ cp testapks/view-fixture/view-fixture.apk "$res/warm-up.apk"
 "${jdk:+$jdk/bin/}jar" --update --no-compress --file "$scratch/art.jar" -C art/res dev/apksim/art/fonts/NotoColorEmoji.ttf
 # Only explicit plugin launches load the host Android API adapter. Keep it out of guest resolution.
 mkdir "$scratch/adapter"
-find art/plugin runtime/src/main/java/dev/apksim/plugin -name '*.java' > "$scratch/adapter.txt"
+find art/plugin art/kit/src/org/json runtime/src/main/java/dev/apksim/plugin -name '*.java' > "$scratch/adapter.txt"
 "${jdk:+$jdk/bin/}javac" -J-XX:TieredStopAtLevel=1 --release 17 -encoding UTF-8 -cp "$scratch/classes" -d "$scratch/adapter" "@$scratch/adapter.txt"
 "${jdk:+$jdk/bin/}jar" --create --file "$scratch/art-plugin.jar" -C "$scratch/adapter" .
 "${jdk:+$jdk/bin/}jar" --create --file "$scratch/art-plugin-api.jar" -C "$scratch/adapter" dev/apksim/plugin

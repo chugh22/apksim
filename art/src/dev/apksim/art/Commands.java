@@ -254,6 +254,10 @@ final class Commands {
            "home", "resume", "lock", "unlock", "process-death" -> { return "error: no activity"; }
     }
     if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
+    if (s != null && s.remote != null && !s.remoteEnded) {
+      String remote = vm.processes.control(s, verb, line);
+      if (remote != null) return remote;
+    }
     if (vm.recorder != null) {
       if (verb.equals("tap") || verb.equals("tap-text") || verb.equals("swipe") || verb.equals("drag")
           || verb.equals("touch") || verb.equals("key") || verb.equals("type") || verb.equals("type64")
@@ -319,9 +323,15 @@ final class Commands {
           String local = Jobs.of(vm).runNow(id);
           if (local != null) return local;
           if (vm.processes != null) {
+            String failure = null;
             for (var e : vm.processes.queryWork(new String[]{"jobs", "run", String.valueOf(id)}).entrySet()) {
-              if (e.getValue() != null && !e.getValue().isEmpty()) return "[" + e.getKey() + "] " + e.getValue();
+              if (e.getValue() == null || e.getValue().isEmpty()) continue;
+              String answer = "[" + e.getKey() + "] " + e.getValue();
+              // A busy activity process must not hide the scheduler's successful reply.
+              if (e.getValue().startsWith("ran job ")) return answer;
+              failure = answer;
             }
+            if (failure != null) return failure;
           }
           return "error: no job " + id;
         }
@@ -374,7 +384,11 @@ final class Commands {
         }
         return "ok " + exit + " " + Base64.getEncoder().encodeToString(out);
       }
-      case "fold" -> { return ArtFold.of(vm).command(vm, arg); }
+      case "fold" -> {
+        String reply = ArtFold.of(vm).command(vm, arg);
+        if (vm.processes != null && reply.equals("ok")) vm.processes.deviceChanged(verb, arg, reply);
+        return reply;
+      }
       case "bars" -> { return ArtSystemBars.of(vm).command(vm, arg); }
       case "sysfs" -> { return ArtSysfs.of(vm).command(arg); }
       case "skin" -> { return ArtSkin.of(vm).command(fw, arg); }
@@ -526,7 +540,10 @@ final class Commands {
         }
         return "software keyboard " + (fw.soft ? "on" : "off") + ", " + (fw.ime ? "showing (" + fw.height / 3 + " px)" : "hidden");
       }
-      default -> { return "error: not supported by the art engine: " + verb; }
+      default -> {
+        String result = fw.plugins == null ? null : fw.plugins.command(verb, arg);
+        return result == null ? "error: not supported by the art engine: " + verb : result;
+      }
     }
     return "ok";
   }
@@ -626,8 +643,7 @@ final class Commands {
       case "biometrics" -> Biometrics.of(vm).command(arg.trim());
       default -> DisplayControls.command(vm.framework, verb, arg);
     };
-    // A process has a device and a rotation of its own only with activities, which run in the default one.
-    if (vm.processes != null && !reply.startsWith("error:") && !verb.matches("device|rotate")) vm.processes.deviceChanged(verb, arg, reply);
+    if (vm.processes != null && !reply.startsWith("error:")) vm.processes.deviceChanged(verb, arg, reply);
     return reply;
   }
 }

@@ -4,8 +4,11 @@ import dev.apksim.ArtManifest.Info;
 import dev.apksim.ArtManifest.Kind;
 import dev.apksim.BinderLink;
 import dev.apksim.art.Vm.Obj;
+import java.awt.image.BufferedImage;
 import java.io.*;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.*;
@@ -36,10 +39,11 @@ final class ArtProcesses implements AutoCloseable {
 
   // Node transaction codes.
   private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, PROVIDER = 5, BROADCAST = 6,
-      RUNNING = 7, PERMISSIONS = 8, NOTIFICATIONS = 9, DEVICE = 10, OBSERVERS = 11, JOB = 12, WORK = 13, CALLBACK = 14, STOP_JOB = 15;
+      RUNNING = 7, PERMISSIONS = 8, NOTIFICATIONS = 9, DEVICE = 10, OBSERVERS = 11, JOB = 12, WORK = 13,
+      CALLBACK = 14, STOP_JOB = 15, SCREEN = 16, PICTURE_ROWS = 17;
   // Hub-only transaction codes.
   private static final int ATTACH = 20, PROCESS = 21, ROUTE = 22, ACTIVITY = 23, KILL = 24,
-      FS_OP = 25, KS_OP = 26, NEXT_NOTIFICATION = 27;
+      FS_OP = 25, KS_OP = 26, NEXT_NOTIFICATION = 27, SCREEN_EVENT = 28;
   // Bound callback codes.
   private static final int CONNECTED = Services.CONNECTED, DISCONNECTED = Services.DISCONNECTED, DIED = Services.DIED;
   // Job callbacks to the scheduling process.
@@ -63,6 +67,7 @@ final class ArtProcesses implements AutoCloseable {
     final String name;
     final CompletableFuture<Obj> node = new CompletableFuture<>();
     volatile int pid;
+    volatile int importance = 300;
     volatile Process jvm;
     final List<NotifChange> acks = new ArrayList<>();
     final Deque<NotifChange> snapshot = new ArrayDeque<>();
@@ -341,6 +346,9 @@ final class ArtProcesses implements AutoCloseable {
 
   void sendPending() {
     if (told == null) return;
+    // A self-kill may interrupt finish() before the main queue can destroy the activity.
+    if (vm.threads.isMain()) for (Screen s : vm.framework.stack)
+      if (s.finishing && s.processId != 0) event(s, true);
     List<ExecutorService> all;
     synchronized (callQueues) { all = new ArrayList<>(callQueues.values()); }
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -589,6 +597,12 @@ final class ArtProcesses implements AutoCloseable {
 
   private void notifyGone(Other o) {
     System.err.println("[apksim] process " + o.name + " ended, pid " + o.pid);
+    vm.framework.loopers.postMain(() -> {
+      for (Screen s : vm.framework.stack) if (s.remote != null && s.remote == o.node.getNow(null)) {
+        s.remoteEnded = true;
+        s.finish();
+      }
+    });
     // Clean up foreground notifications owned by this process.
     List<NotifChange> removed = new ArrayList<>();
     synchronized (notifLock) {
@@ -634,11 +648,21 @@ final class ArtProcesses implements AutoCloseable {
 
   // ---------------------------------------------------------------- running processes & importance
 
+  // Only the hub main thread walks the activity stack. Binder threads read the published values.
+  private Map<String, Integer> activityStates = Map.of();
+
   void processStateChanged() {
     if (told != null || closed) return;
     synchronized (tellingLock) {
       int state = Processes.localImportance(vm);
-      if (state == publishedState) return;
+      Map<String, Integer> states = new HashMap<>();
+      for (Screen s : vm.framework.stack) if (s.remote != null)
+        states.merge(s.info.process(), s.started ? 100 : 400, Math::min);
+      if (state == publishedState && activityStates.equals(states)) return;
+      activityStates = states;
+      synchronized (others) {
+        for (Other o : others.values()) o.importance = states.getOrDefault(o.name, 300);
+      }
       publishedState = state;
       if (runningOthers(null).isEmpty()) {
         updateRunningList(new String[]{defaultName()}, new int[]{Processes.pid()}, new int[]{state});
@@ -668,7 +692,7 @@ final class ArtProcesses implements AutoCloseable {
         if (o.pid == 0) continue;
         names.add(o.name);
         pids.add(o.pid);
-        imps.add(300); // IMPORTANCE_SERVICE
+        imps.add(o.importance);
       }
     }
     String[] nameArr = names.toArray(String[]::new);
@@ -731,26 +755,32 @@ final class ArtProcesses implements AutoCloseable {
       Runtime.getRuntime().halt(137);
       return;
     }
+    Other target;
     synchronized (others) {
-      for (Other o : others.values()) {
-        if (o.pid == pid) {
-          if (o.jvm != null) o.jvm.destroyForcibly();
-          return;
-        }
-      }
+      target = others.values().stream().filter(o -> o.pid == pid).findFirst().orElse(null);
     }
+    // Retire the Binder before the caller can start another activity in this process.
+    if (target != null) gone(target);
   }
 
   // ---------------------------------------------------------------- permissions
 
   void permissionsChanged() {
-    if (told != null || closed) return;
+    if (closed) return;
     String[] granted = vm.framework.context.permissions.granted().toArray(String[]::new);
+    if (told != null) {
+      try (Parcels data = request()) {
+        data.writeStrings(granted);
+        call(hub(), PERMISSIONS, data).close();
+      }
+      return;
+    }
     for (var e : runningOthers(null).entrySet()) {
       later(e.getKey(), () -> {
-        Parcels data = request();
-        data.writeStrings(granted);
-        call(e.getValue(), PERMISSIONS, data);
+        try (Parcels data = request()) {
+          data.writeStrings(granted);
+          call(e.getValue(), PERMISSIONS, data).close();
+        }
       });
     }
   }
@@ -1478,11 +1508,230 @@ final class ArtProcesses implements AutoCloseable {
 
   // ---------------------------------------------------------------- activities
 
-  void startActivityInHub(Obj intent) {
-    Obj copy = Intents.copy(intent);
-    Intents.of(copy).flags |= 0x10000000; // FLAG_ACTIVITY_NEW_TASK
+  // The hub owns task order and request codes. Only the child constructs the guest Activity.
+  // Each launch gets a new id, preserved across recreation and never reused after process death.
+  private int nextScreen;
+  int creatingScreen;
+  private static final Set<String> UI = Set.of("back", "backgesture", "key", "tap", "tap-text", "touch",
+      "hover", "wheel", "swipe", "drag", "pinch", "type", "type64", "keyboard", "ui", "nodes", "insets",
+      "viewtree", "recreate", "permission", "config", "display", "touchmode", "ambient");
+
+  boolean away(Info info) {
+    // AppRestarts recognizes ProcessPhoenix by the original PID on the default stack.
+    return told == null && info != null && !info.process().equals(defaultName())
+        && !info.name().equals("com.jakewharton.processphoenix.PhoenixActivity");
+  }
+
+  private Screen findScreen(int id) {
+    if (id != 0) for (Screen s : vm.framework.stack) if (s.processId == id) return s;
+    return null;
+  }
+
+  void launch(Screen s) {
+    s.processId = ++nextScreen;
+    s.remote = started(s.info.process(), true);
+    if (s.remote == null) {
+      s.remoteEnded = true;
+      s.started = s.resumed = false;
+      s.finish();
+      return;
+    }
+    screen(s, "launch", s.intent, 0, 0);
+  }
+
+  String control(Screen s, String verb, String line) {
+    if (!UI.contains(verb) && !(verb.equals("bars") && line.trim().equals("bars"))) return null;
+    return (String) exchange(s, "control", line, null, 0, 0);
+  }
+
+  void screen(Screen s, String op, Obj intent, int request, int result) {
+    exchange(s, op, null, intent, request, result);
+  }
+
+  private record ActivityCrash(String message) {}
+
+  private Object exchange(Screen s, String op, String line, Obj intent, int request, int result) {
+    // Serialize with preceding device changes. Do not retain a Parcel beyond the transaction.
+    try {
+      Object answer = queue(s.info.process()).submit(() -> {
+        try (Parcels data = request()) {
+          data.writeInt(s.processId);
+          data.writeString(op);
+          data.writeString(line);
+          data.writeInt(request);
+          data.writeInt(result);
+          data.writeInt(intent == null ? 0 : 1);
+          if (intent != null) Parcels.write(vm, Intents.TYPE, intent, data, 0);
+          try (Parcels reply = call(s.remote, SCREEN, data)) {
+            String failure = reply.readString();
+            if (failure != null) return new ActivityCrash(failure);
+            if (!op.equals("picture")) return reply.readString();
+            return readPicture(s.remote, reply);
+          }
+        }
+      }).get(30, TimeUnit.SECONDS);
+      if (!(answer instanceof ActivityCrash crash)) return answer;
+      String message = "process " + s.info.process() + " crashed: " + crash.message();
+      Other child;
+      synchronized (others) { child = others.get(s.info.process()); }
+      if (child != null && child.node.getNow(null) == s.remote) gone(child);
+      if (vm.framework.stack.stream().allMatch(entry -> entry.remote == s.remote))
+        throw new Vm.Thrown(new IllegalStateException(message));
+      System.err.println("[apksim] " + message);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (ExecutionException | TimeoutException e) {
+      System.err.println("[apksim] remote activity " + op + " failed: " + e);
+    }
+    // A result sent immediately before exit is already on the main queue. Let it win.
+    vm.framework.loopers.postMain(() -> {
+      if (vm.framework.stack.contains(s)) {
+        s.remoteEnded = true;
+        s.finish();
+      }
+    });
+    return op.equals("picture") ? null : "error: activity process unavailable";
+  }
+
+  private BufferedImage readPicture(Obj remote, Parcels reply) {
+    int width = reply.readInt(), height = reply.readInt();
+    if (width == 0) return null;
+    BufferedImage image = Scratch.image(width, height);
+    for (int y = 0; y < height;) {
+      byte[] pixels;
+      if (y == 0) pixels = reply.readRawBytes();
+      else try (Parcels next = request()) {
+        next.writeInt(y);
+        try (Parcels part = call(remote, PICTURE_ROWS, next)) { pixels = part.readRawBytes(); }
+      }
+      int count = Math.min(height - y, (1 << 20) / width);
+      if (pixels == null || pixels.length != count * width * 4) throw new IllegalStateException("incomplete screen");
+      ByteBuffer.wrap(pixels).order(ByteOrder.nativeOrder()).asIntBuffer().get(Bitmaps.pixels(image), y * width, count * width);
+      y += count;
+    }
+    return image;
+  }
+
+  BufferedImage picture(Screen s) {
+    var image = (BufferedImage) exchange(s, "picture", null, null, 0, 0);
+    return image == null ? vm.framework.windows.render() : image;
+  }
+
+  // Only the hub requests frames, serially. Keep each reply below Binder's limit even on a tablet.
+  private BufferedImage picture;
+
+  private synchronized void rows(Parcels reply, int y) {
+    int width = picture.getWidth();
+    int count = Math.min(picture.getHeight() - y, (1 << 20) / width);
+    // Both Scratch images are tightly packed premultiplied ARGB on this machine.
+    byte[] pixels = new byte[width * count * 4];
+    ByteBuffer.wrap(pixels).order(ByteOrder.nativeOrder()).asIntBuffer().put(Bitmaps.pixels(picture), y * width, count * width);
+    reply.writeRawBytes(pixels);
+    if (y + count == picture.getHeight()) {
+      Scratch.done(picture);
+      picture = null;
+    }
+  }
+
+  private void requireHub() {
+    if (told == null || (int) Binders.call(vm, Binders.BINDER, "getCallingPid()I", null, new Object[0])
+        != ProcessHandle.current().parent().orElseThrow().pid()) throw new Vm.Thrown(new SecurityException("only the hub controls screens"));
+  }
+
+  private void serveScreen(Parcels data, Parcels reply) {
+    requireHub();
+    int id = data.readInt();
+    String op = data.readString(), line = data.readString();
+    int request = data.readInt(), result = data.readInt();
+    Obj intent = data.readInt() == 0 ? null : (Obj) data.readPlatform(vm, Intents.TYPE);
+    Framework fw = vm.framework;
+    FutureTask<Object> task = new FutureTask<>(() -> {
+      Screen s = findScreen(id);
+      if (op.equals("launch")) {
+        Info info = fw.manifest.component(Kind.ACTIVITY, Intents.of(intent).component.name());
+        if (info == null || !info.process().equals(processName())) throw new IllegalArgumentException("wrong process");
+        creatingScreen = id;
+        try { fw.start(new Framework.Start(intent, info, -1, null), null, null, null); }
+        finally { creatingScreen = 0; }
+      } else if (s == null) {
+        return op.equals("picture") ? null : "error: activity ended";
+      } else switch (op) {
+        case "control" -> {
+          if (s != fw.stack.peek()) return "error: activity changed";
+          return fw.command(line);
+        }
+        case "picture" -> {
+          fw.tick();
+          return fw.render();
+        }
+        case "pause" -> fw.pause(s);
+        case "stop" -> fw.stop(s);
+        case "resume" -> {
+          fw.stack.remove(s);
+          fw.stack.push(s);
+          fw.restart(s);
+          if (!s.resumed) fw.resume(s);
+          fw.dirty = true;
+        }
+        case "intent" -> vm.call(s.activity, "onNewIntent", "(" + Intents.TYPE + ")V", intent);
+        case "result" -> fw.answer(s, new Framework.Result(request, result, intent));
+        case "destroy" -> { s.processId = 0; s.finish(); }
+        default -> throw new IllegalArgumentException(op);
+      }
+      return "ok";
+    });
+    fw.loopers.postMain(task);
+    try {
+      Object value;
+      try { value = task.get(25, TimeUnit.SECONDS); }
+      catch (ExecutionException failed) {
+        if (!(failed.getCause() instanceof Vm.Thrown guest)) throw failed;
+        reply.writeInt(0);
+        reply.writeString(guest.getMessage() + "\n" + fw.stackTrace(guest.value));
+        return;
+      }
+      reply.writeInt(0);
+      reply.writeString(null);
+      if (op.equals("picture")) {
+        synchronized (this) {
+          if (picture != null) Scratch.done(picture); // the previous transfer was interrupted
+          picture = (BufferedImage) value;
+          reply.writeInt(picture == null ? 0 : picture.getWidth());
+          reply.writeInt(picture == null ? 0 : picture.getHeight());
+          if (picture != null) rows(reply, 0);
+        }
+      } else reply.writeString((String) value);
+    } catch (Exception failure) {
+      task.cancel(false);
+      throw new IllegalStateException("activity " + op, failure);
+    }
+  }
+
+  void event(Screen s, boolean finished) {
+    int id = s.processId;
+    if (id == 0 || told == null) return;
     later(defaultName(), () -> {
       try (Parcels data = request()) {
+        data.writeInt(id);
+        data.writeInt(finished ? 1 : 0);
+        if (finished) {
+          data.writeInt(s.result);
+          data.writeInt(s.resultData == null ? 0 : 1);
+          if (s.resultData != null) Parcels.write(vm, Intents.TYPE, s.resultData, data, 0);
+        }
+        call(hub(), SCREEN_EVENT, data).close();
+      }
+    });
+  }
+
+  void startActivityInHub(Obj intent, Screen from, int request) {
+    Obj copy = Intents.copy(intent);
+    int id = from == null ? 0 : from.processId;
+    if (id == 0) Intents.of(copy).flags |= 0x10000000;
+    later(defaultName(), () -> {
+      try (Parcels data = request()) {
+        data.writeInt(id);
+        data.writeInt(request);
         Parcels.write(vm, Intents.TYPE, copy, data, 0);
         call(hub(), ACTIVITY, data).close();
       }
@@ -1944,6 +2193,11 @@ final class ArtProcesses implements AutoCloseable {
   /** What the others are told: nothing in it depends on the state before it, as `toggle` does. Null for a question. */
   private String[] forOthers(String verb, String[] a, String reply) {
     switch (verb) {
+      case "rotate", "device", "fold" -> {
+        if (verb.equals("device") && a[0].isEmpty()) return null;
+        return new String[]{"display", vm.framework.profile.name(), Integer.toString(vm.framework.rotation),
+            Float.toString(ArtFold.of(vm).angle())};
+      }
       case "appearance" -> { return new String[]{verb, vm.framework.context.nightMode == 2 ? "dark" : "light"}; }
       case "locale" -> { return new String[]{verb, Configs.of(vm).locale().toLanguageTag()}; }
       case "fontscale" -> { return new String[]{verb, Float.toString(vm.framework.fontScale)}; }
@@ -1951,7 +2205,7 @@ final class ArtProcesses implements AutoCloseable {
       case "animscale" -> { return new String[]{verb, Float.toString(vm.framework.animScale)}; }
       case "clock" -> { return new String[]{verb, Long.toString(vm.clockOffset)}; } // an instant would be a little later there
     }
-    if (a[0].isEmpty() || a[0].equals("status")) return null;
+    if (a[0].isEmpty() || a[0].equals("status") && !verb.equals("bars")) return null;
     if (verb.equals("biometrics")) {
       if (a[0].matches("enroll|unenroll|auto|toggle")) return new String[]{verb, switch (Biometrics.of(vm).mode()) {
         case "auto" -> "auto";
@@ -1990,6 +2244,16 @@ final class ArtProcesses implements AutoCloseable {
       try {
         String reply = "";
         switch (c[0]) {
+          case "display" -> {
+            Framework fw = vm.framework;
+            if (!fw.profile.name().equals(c[1])) DisplayControls.command(fw, "device", c[1]);
+            ArtFold fold = ArtFold.of(vm);
+            if (fold.profileFor(c[1]) != null && fold.angle() != Float.parseFloat(c[3])) fold.command(vm, "angle " + c[3]);
+            int turns = (Integer.parseInt(c[2]) - fw.rotation) & 3;
+            if (turns == 3) DisplayControls.command(fw, "rotate", "left");
+            else for (int i = 0; i < turns; i++) DisplayControls.command(fw, "rotate", "right");
+          }
+          case "bars" -> reply = ArtSystemBars.of(vm).command(vm, arg);
           case "clock" -> vm.clockOffset = Long.parseLong(arg);
           case "timezone" -> TimeZone.setDefault(TimeZone.getTimeZone(arg));
           case "animscale" -> vm.framework.animScale = Float.parseFloat(arg);
@@ -2171,7 +2435,12 @@ final class ArtProcesses implements AutoCloseable {
       }
       case PERMISSIONS -> {
         String[] granted = data.readStrings(vm);
-        vm.framework.context.permissions.setGranted(granted == null ? List.of() : Arrays.asList(granted));
+        List<String> names = granted == null ? List.of() : Arrays.asList(granted);
+        Permissions permissions = vm.framework.context.permissions;
+        if (!permissions.granted().equals(names)) {
+          permissions.setGranted(names);
+          if (told == null) permissionsChanged();
+        }
         reply.writeInt(0);
       }
       case NOTIFICATIONS -> {
@@ -2269,9 +2538,36 @@ final class ArtProcesses implements AutoCloseable {
         vm.framework.loopers.postMain(() -> routeBroadcast(intent, perm, from, shell));
         reply.writeInt(0);
       }
+      case SCREEN -> serveScreen(data, reply);
+      case PICTURE_ROWS -> {
+        requireHub();
+        reply.writeInt(0);
+        rows(reply, data.readInt());
+      }
+      case SCREEN_EVENT -> {
+        int id = data.readInt();
+        boolean ended = data.readInt() != 0;
+        int result = ended ? data.readInt() : 0;
+        Obj intent = ended && data.readInt() != 0 ? (Obj) data.readPlatform(vm, Intents.TYPE) : null;
+        vm.framework.loopers.postMain(() -> {
+          Screen s = findScreen(id);
+          if (s == null) return;
+          if (ended) {
+            s.remoteEnded = true;
+            s.result = result;
+            s.resultData = intent;
+            s.finish();
+          } else if (s == vm.framework.stack.peek()) vm.framework.dirty = true;
+        });
+        reply.writeInt(0);
+      }
       case ACTIVITY -> {
+        int id = data.readInt(), request = data.readInt();
         Obj intent = (Obj) data.readPlatform(vm, Intents.TYPE);
-        vm.framework.loopers.postMain(() -> Launches.start(vm, null, intent, -1));
+        vm.framework.loopers.postMain(() -> {
+          Screen from = findScreen(id);
+          Launches.start(vm, from == null ? null : from.activity, intent, request);
+        });
         reply.writeInt(0);
       }
       case KILL -> {
@@ -2327,7 +2623,7 @@ final class ArtProcesses implements AutoCloseable {
           if (each.pid == 0) continue;
           names.add(each.name);
           pids.add(each.pid);
-          imps.add(300);
+          imps.add(each.importance);
         }
       }
       nameArr = names.toArray(String[]::new);

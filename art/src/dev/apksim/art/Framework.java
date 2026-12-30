@@ -172,6 +172,11 @@ final class Framework {
 
   void pause(Screen s) {
     if (s.resumed) {
+      if (s.remote != null) {
+        if (!s.remoteEnded) vm.processes.screen(s, "pause", null, 0, 0);
+        s.resumed = false;
+        return;
+      }
       if (s.leaving) {
         s.leaving = false;
         vm.call(s.activity, "onUserInteraction", "()V");
@@ -185,6 +190,11 @@ final class Framework {
 
   void stop(Screen s) {
     if (s.started) {
+      if (s.remote != null) {
+        if (!s.remoteEnded) vm.processes.screen(s, "stop", null, 0, 0);
+        s.started = false;
+        return;
+      }
       // An activity that may come back is asked for its state: before onStop until Android 9, after it since.
       boolean early = targetSdk() < 28;
       if (early) save(s);
@@ -203,7 +213,7 @@ final class Framework {
 
   /** An activity that was stopped is shown again. */
   void restart(Screen s) {
-    if (s.started || s.finishing) return;
+    if (s.started || s.finishing || s.remote != null) return;
     vm.call(s.activity, "onRestart", "()V");
     s.lifecycle.run("Start", null);
     s.started = true;
@@ -213,13 +223,22 @@ final class Framework {
   /** Everyone whom the system tells that memory is wanted. */
   List<Object> trimmed() {
     List<Object> all = new ArrayList<>(List.of(app));
-    for (Screen s : stack) all.add(s.activity);
+    for (Screen s : stack) if (s.remote == null) all.add(s.activity);
     all.addAll(componentCallbacks);
     return all;
   }
 
   void resume(Screen s) {
     if (!s.finishing) {
+      if (s.remote != null) {
+        while (!s.results.isEmpty()) {
+          Result r = s.results.remove();
+          vm.processes.screen(s, "result", r.data, r.request, r.code);
+        }
+        vm.processes.screen(s, "resume", null, 0, 0);
+        s.resumed = s.started = true;
+        return;
+      }
       s.saved = null;
       deliver(s);
       s.lifecycle.run("Resume", null);
@@ -242,7 +261,8 @@ final class Framework {
     String target = "L" + name.replace('.', '/') + ";";
     Screen old = replaced == null ? stack.peek() : null;
     if (old != null) pause(old);
-    Obj activity = Factory.make(vm, ArtManifest.Kind.ACTIVITY, name, launch.intent);
+    boolean remote = vm.processes != null && vm.processes.away(info);
+    Obj activity = remote ? new Obj(target) : Factory.make(vm, ArtManifest.Kind.ACTIVITY, name, launch.intent);
     if (!vm.isInstance(activity, ACTIVITY)) throw new IllegalArgumentException("Not an Activity: " + target);
     Screen screen = new Screen(this, activity, launch.intent);
     screen.task = replaced == null ? AppTask.join(this, screen) : replaced.task;
@@ -254,14 +274,20 @@ final class Framework {
     lastStarted = screen;
     if (replaced == null) stack.push(screen);
     else replace(replaced, screen);
-    vm.call(activity, "attachBaseContext", "(Landroid/content/Context;)V", vm.allocate("Landroid/content/Context;"));
-    screen.lifecycle.run("Create", saved);
-    if (!screen.finishing) {
-      screen.lifecycle.run("Start", null);
-      screen.started = true;
-      if (saved != null) vm.call(activity, "onRestoreInstanceState", "(Landroid/os/Bundle;)V", saved);
-      vm.call(activity, "onPostCreate", "(Landroid/os/Bundle;)V", saved);
-      resume(screen);
+    if (remote) {
+      screen.started = screen.resumed = true;
+      vm.processes.launch(screen);
+    } else {
+      if (vm.processes != null) screen.processId = replaced == null ? vm.processes.creatingScreen : replaced.processId;
+      vm.call(activity, "attachBaseContext", "(Landroid/content/Context;)V", vm.allocate("Landroid/content/Context;"));
+      screen.lifecycle.run("Create", saved);
+      if (!screen.finishing) {
+        screen.lifecycle.run("Start", null);
+        screen.started = true;
+        if (saved != null) vm.call(activity, "onRestoreInstanceState", "(Landroid/os/Bundle;)V", saved);
+        vm.call(activity, "onPostCreate", "(Landroid/os/Bundle;)V", saved);
+        resume(screen);
+      }
     }
     if (old != null && !screen.finishing && !screen.translucent() && (manifest == null || !manifest.dialog(target))) {
       // An opaque window also covers activities left visible below a floating one.
@@ -269,6 +295,7 @@ final class Framework {
     }
     dirty = true;
     if (tv) windows.touchMode = false;
+    if (vm.processes != null && (remote || old != null && old.remote != null)) vm.processes.processStateChanged();
     return screen;
   }
 
@@ -297,6 +324,7 @@ final class Framework {
   }
 
   private void recreate(Screen screen) {
+    if (screen.remote != null) { screen.recreate = false; return; }
     boolean covered = stack.element() != screen, visible = screen.started;
     pause(screen);
     stop(screen);
@@ -335,6 +363,10 @@ final class Framework {
     boolean foreground = stack.peek() == screen;
     pause(screen);
     stack.remove(screen);
+    if (screen.remote != null) {
+      if (!screen.remoteEnded) vm.processes.screen(screen, "destroy", null, 0, 0);
+      screen.remoteEnded = true;
+    } else if (screen.processId != 0) vm.processes.event(screen, true);
     if (screen.request >= 0) {
       Screen caller = screen.caller != null ? screen.caller : stack.peek();
       if (caller != null && !caller.finishing) caller.results.add(new Result(screen.request, screen.result, screen.resultData));
@@ -342,7 +374,8 @@ final class Framework {
     if (foreground) {
       ime = false;
       Screen next = stack.peek();
-      if (next != null && !next.finishing && !behind.away) {
+      // A child waits for the hub to deliver the result and choose the next activity.
+      if (next != null && !next.finishing && !behind.away && (vm.processes == null || !vm.processes.isOther())) {
         if (next.recreate) recreate(next); // its configuration changed while it was covered
         else {
           // A stopped activity uncovered under a floating one returns to paused through
@@ -361,6 +394,8 @@ final class Framework {
       dirty = true;
     }
     stop(screen);
+    if (vm.processes != null) vm.processes.processStateChanged();
+    if (screen.remoteEnded) return;
     screen.lifecycle.run("Destroy", null);
     screen.closeWindows();
     if (Camera.enabled(vm)) Camera.of(vm).destroy(screen);
@@ -372,6 +407,8 @@ final class Framework {
   int frames() { return frames; }
 
   BufferedImage render() {
+    Screen top = stack.peek();
+    if (top != null && top.remote != null && !top.remoteEnded) return vm.processes.picture(top);
     return windows.render();
   }
 
@@ -509,6 +546,8 @@ final class Framework {
           ArtTracer.counter("apksim", "apksim.frames", frames);
         }
       }
+      Screen top = stack.peek();
+      if (top != null && top.processId != 0 && top.remote == null && top.resumed) vm.processes.event(top, false);
       TestMovies movies = vm.movies;
       if (movies != null) movies.capture(windows);
       if (ArtRecorder.screenOn && vm.recorder != null) vm.recorder.onFrame(this);
@@ -564,7 +603,7 @@ final class Framework {
       told.addAll(Services.of(vm).all());
       for (Object to : told) vm.call(to, "onConfigurationChanged", "(" + Configs.CONFIG + ")V", config);
       for (Screen screen : new ArrayList<>(stack)) {
-        if (screen.finishing) continue;
+        if (screen.finishing || screen.remote != null) continue;
         int handled = screen.info == null ? 0 : screen.info.configChanges();
         if ((mask & ~handled) == 0) vm.call(screen.activity, "onConfigurationChanged", "(" + Configs.CONFIG + ")V", config);
         else screen.recreate = true;

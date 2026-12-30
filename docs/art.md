@@ -146,7 +146,12 @@ A trusted local [service plugin](../examples/service-plugin/README.md) can regis
 bound services before the application starts. Repeat `--plugin FILE.jar` for several. The portable
 API carries package signing certificates, Intent extras, typed Parcel values and Binder callbacks
 on both engines. The optional ART adapter also supports a subset of Android APIs used by existing
-plugins. Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
+plugins. On ART, Java plugins can register a single-line control command with
+`PluginContext.addControlCommand` and answer unresolved external `startActivityForResult` calls
+with `addActivityResultHandler`. Return an `ActivityReply` with a result code and optional Intent,
+or null to let the next handler try. Built-in commands, system screens and the app's own activities
+take precedence. These hooks are local to the default process.
+Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the
 corresponding portable JARs next to the engine in `work/experimental/`. A plugin runs as host
@@ -296,9 +301,11 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   use Linux thread IDs when available and distinct guest IDs elsewhere.
 - `Parcel` carries every type a phone's does, Parcelable classes, bundles, binders and descriptors among them, up to
   16 MiB each. `Binder`, `Messenger`, bound and started services, broadcasts, content providers and pending intents
-  work inside the app. With `--processes declared`, services, providers and receivers run in the processes named by
-  `android:process`. Each starts on demand in a headless JVM and exits with the app. Activities stay in the default
-  process. A remote `JobService` can pick up work enqueued while it runs. On retry, unfinished items come
+  work inside the app. With `--processes declared`, activities, services, providers and receivers run in the
+  processes named by `android:process`. Each starts on demand in a headless JVM and exits with the app.
+  The default process routes input and inspection to the front activity and displays its process's frame.
+  Overlapping windows in separate processes are not composited. A remote `JobService` can pick up work
+  enqueued while it runs. On retry, unfinished items come
   before new work. Cancellation and replacement stop the previous run. The remote service receives
   its content triggers and deadline status and can request a retry after losing connectivity.
   Deleting a notification channel clears its posts for processes that start later too. A notification

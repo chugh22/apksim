@@ -187,6 +187,40 @@ def no_activity(tmp):
     report("no child left after quitting without an activity", until(lambda: not any(map(alive, app.others())), 10))
 
 
+def remote_activity(tmp):
+    from png_pixels import read_png
+    crash = subprocess.run([*CMD, "--processes", "declared", "--activity", ".CrashActivity",
+                            "--exit-after-first-frame", FIXTURE], capture_output=True, text=True, timeout=45)
+    report("crash of the only activity names the remote process", crash.returncode == 10 and
+           "dev.apksim.processes:web crashed" in crash.stderr, crash.stderr[-1000:])
+    shot = tmp / "remote.png"
+    app = App(tmp, "--processes", "declared", "--control", "auto", "--activity", ".WebActivity",
+              "--no-network", "--shot", shot)
+    ready = app.says("first-frame")
+    report("declared activity created in :web", ready and "WebActivity created in dev.apksim.processes:web" in app.log(),
+           app.log()[-1200:])
+    if not ready:
+        app.end()
+        return
+    report("first frame includes child pixels", read_png(shot)[2](400, 900)[:3] == (51, 102, 204))
+    port = int(re.search(r"control port (\d+)", app.log())[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
+        for command, expected in (("nodes", "EditText"), ("tap 300 900", "ok"), ("type hello", "ok"),
+                                  ("bars nav off", "nav off"), ("bars", "nav off"), ("rotate right", "ok"),
+                                  ("display", "width=1782 height=822"), ("rotate left", "ok"),
+                                  ("device galaxy-z-flip7", "ok"), ("fold closed", "ok"),
+                                  ("display", "width=947 height=1047"), ("permission grant CAMERA", "ok"),
+                                  ("permission", "CAMERA"), ("home", "ok"), ("resume", "ok"), ("back", "ok")):
+            sock.sendall((command + "\n").encode())
+            got = f.readline().decode().strip()
+            report("remote activity " + command, expected in got, got)
+    report("remote activity handles input", "WebActivity touch ACTION_UP 1 at 300,900" in app.log()
+           and "WebActivity text hello" in app.log(), app.log()[-1200:])
+    report("Back ends the last remote activity and its children", until(lambda: app.process.poll() is not None, 10)
+           and app.process.returncode == 0 and until(lambda: not any(map(alive, app.others())), 10), app.log()[-1200:])
+    app.end()
+
+
 def screens(tmp):
     for screen, launches in ("Deep", 2), ("DeepBinder", 1), ("DeepWork", 1), ("DeepNotifications", 1):
         for launch in range(launches):
@@ -334,10 +368,11 @@ if __name__ == "__main__":
             launcher = tmp / "art"
             launcher.write_text(f'#!/bin/bash\nexec "{ROOT}/apksim" --engine art "$@"\n')
             launcher.chmod(0o755)
-            same = subprocess.run([ROOT / "scripts/app-processes-check.sh"], env=dict(os.environ, APKSIM=str(launcher), ACTIVITIES_HERE="1"))
+            same = subprocess.run([ROOT / "scripts/app-processes-check.sh"], env=dict(os.environ, APKSIM=str(launcher), ART_ENGINE="1"))
             report("app-processes-check.sh", same.returncode == 0, "see above")
         instrumentation(tmp)
         no_activity(tmp)
+        remote_activity(tmp)
         screens(tmp)
         ends(tmp)
         offline(tmp)

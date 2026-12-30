@@ -70,6 +70,8 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   // Disabled and non-exported services reserve their component too, but cannot answer a bind.
   private final Set<ComponentName> components = new HashSet<>();
   private final Map<ComponentName, Entry> entries = new LinkedHashMap<>();
+  private final Map<String, Function<String, String>> commands = new HashMap<>();
+  private final List<Function<Intent, PluginContext.ActivityReply>> activities = new ArrayList<>();
   private final Manager manager = new Manager();
 
   @Override public void configure(ServicePlugins host, List<Path> paths) throws IOException {
@@ -101,10 +103,16 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   }
 
   private static final class Loader extends URLClassLoader {
+    // Share the adapter's Android JSON API, leaving unrelated helpers such as org.json.XML private.
+    private static final Set<String> SHARED_JSON = Set.of("org.json.JSONObject", "org.json.JSONArray",
+        "org.json.JSONException", "org.json.JSONStringer", "org.json.JSONTokener");
+
     Loader(URL jar) { super(new URL[]{jar}, ClassLoader.getPlatformClassLoader()); }
 
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-      if (name.startsWith("android.") || name.startsWith("dev.apksim.plugin."))
+      boolean android = name.startsWith("android.") && !name.startsWith("android.support.")
+          && !name.startsWith("android.arch.") && !name.startsWith("android.databinding.");
+      if (SHARED_JSON.contains(name) || android || name.startsWith("dev.apksim.plugin."))
         return ApksimPlugin.class.getClassLoader().loadClass(name);
       return super.loadClass(name, resolve);
     }
@@ -155,6 +163,8 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       waiting.clear();
       waiting.addAll(queued);
       queued.clear();
+      commands.clear();
+      activities.clear();
       components.clear();
       entries.clear();
       services.clear();
@@ -188,6 +198,17 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
     void check() {
       if (Thread.currentThread() != thread || !installing)
         throw new IllegalStateException("register services only during onInstall");
+    }
+
+    @Override public void addControlCommand(String verb, Function<String, String> handler) {
+      check();
+      if (!verb.matches("[a-z][a-z0-9.-]*") || commands.putIfAbsent(verb, Objects.requireNonNull(handler)) != null)
+        throw new IllegalArgumentException("invalid or duplicate command " + verb);
+    }
+
+    @Override public void addActivityResultHandler(Function<Intent, ActivityReply> handler) {
+      check();
+      activities.add(Objects.requireNonNull(handler));
     }
 
     @Override public void addPackage(PackageInfo info, List<ResolveInfo> list) {
@@ -413,6 +434,27 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
 
   @Override public List<Service> query(Request request) {
     return manager.queryIntentServices(Intent.fromGuest(request), 0).stream().map(r -> describe(r.serviceInfo)).toList();
+  }
+
+  @Override public String command(String verb, String arg) {
+    var handler = commands.get(verb);
+    if (handler == null) return null;
+    String result = handler.apply(arg);
+    return result == null || result.indexOf('\n') >= 0 || result.indexOf('\r') >= 0
+        ? "error: expected a single line from " + verb : result;
+  }
+
+  @Override public ServicePlugins.ActivityReply activity(Request request) {
+    for (var handler : activities) {
+      var result = handler.apply(Intent.fromGuest(request));
+      if (result == null) continue;
+      Intent data = result.data();
+      ComponentName c = data == null ? null : data.getComponent();
+      return new ServicePlugins.ActivityReply(result.code(), data == null ? null : new Request(
+          c == null ? null : new Name(c.getPackageName(), c.getClassName()), data.getAction(), data.getPackage(),
+          data.getType(), data.getDataString(), data.getCategories(), data.getFlags(), data.rawExtras()));
+    }
+    return null;
   }
 
   @Override public Binding bind(Request request) {
