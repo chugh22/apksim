@@ -197,7 +197,8 @@ def remote_launcher(tmp):
     port = int(re.search(r"control port (\d+)", app.log())[1])
     with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
         for command, expected in (("nodes", "EditText"), ("key HOME", "ok"), ("launcher", "home"),
-                                  ("nodes", "clickable"), ("resume", "ok"), ("nodes", "EditText")):
+                                  ("nodes", "clickable"), ("resume", "ok"), ("nodes", "EditText"),
+                                  ("back", "ok"), ("launcher", "home"), ("nodes", "clickable")):
             sock.sendall((command + "\n").encode())
             got = f.readline().decode().strip()
             report("remote launcher " + command, expected in got and

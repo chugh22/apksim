@@ -331,6 +331,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   update pinned shortcuts. Pins last for the current guest. Use `--launcher` to show a phone home screen
   or a watch face. With `--processes declared`, `key HOME` shows the launcher even when the foreground
   activity runs in a child. Use `nodes` to inspect the launcher and `resume` to return to the activity.
+  Finishing the last activity with Back returns to the launcher.
 - A game or player can draw with `lockCanvas` on a `SurfaceView`, a `TextureView` or a `Surface` from a thread of its own.
   `ImageReader` accepts RGBA_8888, RGBX_8888, RGB_565 and PRIVATE frames. PRIVATE images have no CPU
   planes. Their `HardwareBuffer` contains RGBA pixels. Closing the reader invalidates acquired images.

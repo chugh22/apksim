@@ -1212,6 +1212,11 @@ final class ArtLauncher {
 
   // ---- Launching app / tasks / shortcuts from launcher ----
 
+  private void newIntent(Screen screen, Obj intent) {
+    if (screen.remote != null) vm.processes.screen(screen, "intent", intent, 0, 0);
+    else vm.call(screen.activity, "onNewIntent", "(" + Intents.TYPE + ")V", intent);
+  }
+
   private void launchFromLauncher(Info info) {
     String pkg = fw.manifest.packageName();
     String targetName = info.target() != null ? info.target() : info.name();
@@ -1244,13 +1249,13 @@ final class ArtLauncher {
           }
           for (Screen gone : above) fw.destroy(gone);
           fw.behind.back();
-          vm.call(targetScreen.activity, "onNewIntent", "(Landroid/content/Intent;)V", intent);
+          newIntent(targetScreen, intent);
           return;
         }
       }
       fw.behind.back();
       if (mode == 1 && fw.stack.peek() != null && fw.stack.peek().name().equals(targetName)) {
-        vm.call(fw.stack.peek().activity, "onNewIntent", "(Landroid/content/Intent;)V", intent);
+        newIntent(fw.stack.peek(), intent);
       }
       return;
     }

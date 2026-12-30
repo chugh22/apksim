@@ -397,10 +397,11 @@ final class Framework {
     }
     stop(screen);
     if (vm.processes != null) vm.processes.processStateChanged();
-    if (screen.remoteEnded) return;
-    screen.lifecycle.run("Destroy", null);
-    screen.closeWindows();
-    if (Camera.enabled(vm)) Camera.of(vm).destroy(screen);
+    if (!screen.remoteEnded) {
+      screen.lifecycle.run("Destroy", null);
+      screen.closeWindows();
+      if (Camera.enabled(vm)) Camera.of(vm).destroy(screen);
+    }
     prompts.finished(screen);
     if (stack.isEmpty() && launcher.enabled()) launcher.showDefault();
   }
