@@ -11,7 +11,7 @@ import java.util.Arrays;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Frame times of the software canvas and Metal, one frame each in turn: scripts/art-gpu-bench.py runs it. Arguments: SECONDS for each scene, then APKs. */
+/** Frame times of the software canvas and Metal, one frame each in turn. Run by hand. Arguments: SECONDS for each scene, then APKs. */
 public final class GpuBench {
   private static final int W = 822, H = 1782;
   private static final java.lang.management.ThreadMXBean CPU = java.lang.management.ManagementFactory.getThreadMXBean();

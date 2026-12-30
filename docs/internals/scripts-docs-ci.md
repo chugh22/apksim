@@ -191,6 +191,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `testapks/platform-fixture` prints what platform classes answer (`expected.txt`) and the calls on its fragments (`parts.txt`, the
   default engine's log). `scripts/art-cycle-check.py` sends its `Cycle` activity home and back, ends its process and answers it, and swipes back in `Swipe`.
   `scripts/art-processes-check.py watchdog` builds the slow child fixture with SDK 36 and checks ANR ownership.
+  On a Mac with `libartmetal.dylib`, `art-check.py` runs `GpuTest` and `GlesTest` against the software renderer, and `GlesTest open`,
+  `surface` and `lost`, each a way back to software in a process of its own (without ANGLE's libraries GlesTest checks little and says so).
+  By hand: `GpuBench` and `GlesBench` (frame times in software and on the GPU), and `scripts/art-vulkan-probe.sh` (rendering.md "Vulkan for the ART engine").
   `scripts/art-processes-check.py [quick]` checks `--processes declared` on ART (app-processes.md). `art-check.py` runs it on Unix with SQLite (JDK 22+).
   `art-check.py` also runs `testapks/manifest-fixture` and `result-fixture` against what a device logs.
   `cjk-signs-font.py` rebuilds ART's `NotoSansCJK-Signs.ttf` (card suits, sun, telephone and others that a phone takes from its Chinese font) with fontTools.

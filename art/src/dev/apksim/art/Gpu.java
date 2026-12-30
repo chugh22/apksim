@@ -139,7 +139,7 @@ abstract class Gpu {
   static synchronized String status() {
     String canvas = found != null && (wanted == Renderer.METAL || ready) ? "metal" : "software";
     String shaders = found != null ? "metal" : wanted == Renderer.AUTO && !looked ? "auto" : "software";
-    String out = "canvas=" + canvas + " agsl=" + shaders + " " + Gles.status();
+    String out = "canvas=" + canvas + " agsl=" + shaders + " " + Gles.status() + " surfaceFrames=" + GuestSurface.POSTED.sum();
     if (found == null) return out + (why == null ? "" : " reason=" + why.replace(' ', '_'));
     return out + " device=" + found.name().replace(' ', '_') + " " + found.counters();
   }

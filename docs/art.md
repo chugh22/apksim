@@ -458,7 +458,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
   backed by `BiometricManager`, `BiometricPrompt`, `FingerprintManager` and `KeyguardManager`,
   configured with `--biometrics enrolled|auto` and driven with `biometrics` control or adb commands.
-- Java EGL10, EGL14 and translated ARM64 EGL share the selected GLES backend. The reported OpenGL ES
+- On an Apple Silicon Mac, OpenGL ES runs on the GPU when the Android SDK's emulator is installed: see [Metal](#metal). The rest
+  of this item is about the software contexts, which every other computer has.
+  Java EGL10, EGL14 and translated ARM64 EGL share the selected GLES backend. The reported OpenGL ES
   version is 3.0. ES 2 and 3 contexts support a subset of the API. Pbuffers, windows and textures
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
   A native window can request a fixed buffer size. ART scales that buffer to the window.
@@ -475,8 +477,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   with up to four samples, and nearest-neighbor color resolves. Array layers track changes
   to texture storage. A failed read from an incomplete or multisampled framebuffer leaves
   the destination unchanged. The stencil buffer has eight bits
-  per sample and supports separate front and back operations. General GLSL, ES 1 contexts and
-  Vulkan are unavailable.
+  per sample and supports separate front and back operations. General GLSL needs the GPU. ES 1 contexts and
+  Vulkan are unavailable everywhere.
 - The public `java.*` and `javax.*` API of the JDK that Android has too is there for the app: its classes can extend
   and implement library types, and both sides see one object. Reflection, `Proxy`, method handles, `VarHandle`,
   atomics, `Unsafe` fields and serialization work on the app's own classes. A type Android lacks (`java.awt`, for one)
@@ -612,6 +614,28 @@ Medians of seven headless launches each of the Compose sample, Apple Silicon Mac
   (Flutter, plain JavaScript bundles).
 - `APKSIM_STANDBY=0` turns this off for a launch. `apksim --stop-standbys` ends those that wait.
 
+## Metal
+
+On an Apple Silicon Mac with a JDK 22 or newer, this engine can draw on the GPU. `--renderer` chooses:
+
+| | Windows (Canvas) | `RuntimeShader` (AGSL) | OpenGL ES |
+|---|---|---|---|
+| `auto` (default) | software, then Metal once a shown window's frames are slow | Metal | Metal, through ANGLE |
+| `metal` | Metal from the first frame | Metal | Metal, through ANGLE, and Flutter uses it |
+| `software` | software | software | software |
+
+- **OpenGL ES** needs ANGLE's two libraries. apksim does not ship them: it takes the ones of the Android SDK's emulator, from
+  `ANDROID_HOME` or `~/Library/Android/sdk`, or from the folder that `APKSIM_GLES_DIR` names. An app gets OpenGL ES 3.0 with real GLSL,
+  instancing, uniform blocks and multisampling, in Java and in ARM64 code. Without the libraries it gets the software contexts.
+- **Flutter** draws in software in `auto`. On the GPU an animation got about 1.6 times as many frames, but the app took 0.8 s
+  longer to start and 220 MB more memory.
+- **When the GPU fails**, a window is drawn again in software and stays there. An OpenGL ES context reports `EGL_CONTEXT_LOST` at its next swap,
+  and the context that the app makes then is in software.
+- The control command `renderer` says what draws: `canvas=metal agsl=metal gles=metal glesDevice=...`, with a `reason` when it is software.
+  `surfaceFrames` counts the pictures that surfaces were given, such as those of OpenGL ES, video and Flutter, which `frames` leaves out.
+- The first launch that uses OpenGL ES can take several seconds longer while macOS compiles ANGLE's shaders. It keeps them.
+- There is no Vulkan.
+
 ## The Mac sandbox
 
 The macOS launcher runs ART and its child processes under `sandbox-exec` by default. The same restrictions
@@ -623,6 +647,8 @@ apply to host JNI libraries and plugins.
   The rest of the checkout, home folders, mounted volumes and temporary folders are private.
 - **Writes.** Each launch gets its own temporary folder, normally removed on exit. `--data-slots NAME` lets the
   app read and write that package's slots with that name. The launcher protects its options and class archive.
+- **Shader cache.** Unless you pass `--renderer software`, ART can write Metal's cache of compiled shaders for Java programs,
+  in macOS's cache folder for your user. Other Java programs that use Metal share that folder.
 - **Test artifacts.** During instrumentation, ART can read and write the folders you name with
   `--bundles` and `--coverage`, and the `googletest` folder under `--test-outputs` (by default under
   `cache/test-outputs` in the state folder). Use dedicated directories, for example `work/reports` in a checkout.

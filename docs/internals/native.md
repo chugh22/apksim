@@ -14,7 +14,9 @@ relocations, installs static TLS and runs constructors. `ArmCpu` and `ArmSimd` d
 Guest addresses never become host pointers. The interpreter handles guest file descriptors, file
 status after unlink, local socket pairs, a subset of pthread synchronization and NEON shift-accumulate
 instructions. A translated bundled SQLite driver executed opens, prepares and steps on macOS.
-These paths have no external networking or accelerated EGL display. Host JNI remains incompatible
+These paths have no external networking. Their EGL contexts are on the GPU where ANGLE is (rendering.md "ART on the GPU").
+`native/artmetal.m` (`libartmetal.dylib`, built by `build-native.sh`) is the ART engine's Metal renderer, called through
+`java.lang.foreign`. `native/vulkanprobe.c` is in no build: `scripts/art-vulkan-probe.sh` compiles it. Host JNI remains incompatible
 with `--no-network`. An explicit `--translate-arm64` prevents host fallback. Worker shutdown frees the thread's stack and TLS.
 
 `ArmWindow` keeps a native producer's requested buffer size separate from the consumer's. A zero pair

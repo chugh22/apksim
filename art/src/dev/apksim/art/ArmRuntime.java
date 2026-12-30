@@ -372,7 +372,7 @@ final class ArmRuntime {
     boolean critical = isCriticalNative(owner, key, flags);
     Object receiver = Modifier.isStatic(flags) ? vm.classObject(owner) : null;
     calls.increment();
-    return execute(address, false, new Call(receiver, key.substring(key.indexOf('(')), critical), SoftwareEngines.words(owner, key, words));
+    return execute(address, false, new Call(receiver, key.substring(key.indexOf('(')), critical), SoftwareEngines.words(owner, key, words, vm));
   }
 
   private record Call(Object type, String signature, boolean critical) {}

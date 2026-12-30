@@ -880,6 +880,9 @@ is no second parser of the options. The launcher marks raw `--jvm` arguments by 
   resolves against that but `java.io` does not, so `Main` makes the paths it is given absolute.
 - **Scratch.** `java.io.tmpdir` is `STATE/tmp/PID`, made new (a killed launch's could hold links). On a Mac the JDK ignores
   `TMPDIR`, so a child JVM must be passed the property (`AdbTests`). The engine removes the folder as it exits.
+- **ANGLE and Metal.** The two ANGLE files are readable. Metal's shader cache is writable, `C/*java*/com.apple.metal` in the user's
+  cache folder (files and folders only, no links, not with `--renderer software`): it goes by the program's identifier, so other Java
+  programs share it. Without it every launch compiled ANGLE's shaders again and OpenGL ES took over 25 s to start on a busy Mac, now 0.2-0.4 s.
 - **Descriptors.** Both the manifest reader and the launch close all but stdin, stdout and stderr. An open one is not checked again by the sandbox. The terminal's
   `ioctl`s are denied, as `TIOCSTI` types into it.
 - **Data slots.** The rule names the package's folder, and only the APK knows the package. With `--data-slots` alone a short

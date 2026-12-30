@@ -414,7 +414,60 @@ public final class GlesTest {
     check(t.gl("glGetString", 0x1f01).equals("apksim software"), "renderer string");
     t.close();
     System.clearProperty("apksim.art.glesFail");
+    // Not because there was no library to begin with.
+    check(Gles.status().contains(fault.equals("open") ? "glesFail" : fault.equals("context") ? "context" : "refused_a_" + fault), "fallback for another reason: " + Gles.status());
     System.out.println("fallback after " + fault + ": " + Gles.status());
+  }
+
+  /** The GPU goes away between two frames of a window: the swap says so, and a new context draws in software. */
+  private static void lostAtSwap() {
+    GlesTest t = new GlesTest(Gpu.Renderer.AUTO);
+    if (!t.gpu()) { System.out.println("skipped the lost GPU: " + Gles.status()); t.close(); return; }
+    java.awt.image.BufferedImage[] shown = new java.awt.image.BufferedImage[1];
+    int[] posts = new int[1];
+    Vm.Obj holder = new Vm.Obj(GuestSurface.SURFACE);
+    holder.data = new GuestSurface(t.vm, W, H, image -> { shown[0] = image; posts[0]++; });
+    Object window = t.egl("eglCreateWindowSurface", "Surface;", t.display, t.config, holder, new int[]{NONE}, 0);
+    check((int) t.egl("eglMakeCurrent", null, t.display, window, window, t.context) == 1, "window is current");
+    t.gl("glClearColor", 0f, 1f, 0f, 1f);
+    t.gl("glClear", 0x4000);
+    check((int) t.egl("eglSwapBuffers", null, t.display, window) == 1 && posts[0] == 1, "a swap before the fault");
+    check(shown[0].getRGB(1, 1) == 0xff00ff00, "the window's picture");
+    System.setProperty("apksim.art.glesFail", "lost");
+    t.gl("glClear", 0x4000);
+    check((int) t.egl("eglSwapBuffers", null, t.display, window) == 0, "a swap without a GPU");
+    check((int) t.egl.call(t.vm, "eglGetError", "I", new Object[0]) == 0x300e, "not EGL_CONTEXT_LOST");
+    check(posts[0] == 1, "a lost frame was shown");
+    Object lost = t.context;
+    t.context = t.context(t.noContext);
+    check((int) t.egl("eglMakeCurrent", null, t.display, window, window, t.context) == 1, "the same window with a new context");
+    check(!t.gpu(), "the new context is on the lost GPU");
+    t.gl("glClearColor", 1f, 0f, 0f, 1f);
+    t.gl("glClear", 0x4000);
+    check((int) t.egl("eglSwapBuffers", null, t.display, window) == 1 && posts[0] == 2, "a swap in software");
+    check(shown[0].getRGB(1, 1) == 0xffff0000, "the picture in software: " + Integer.toHexString(shown[0].getRGB(1, 1)));
+    t.bind(t.noContext);
+    t.egl("eglDestroySurface", null, t.display, window);
+    t.egl("eglDestroyContext", null, t.display, lost);
+    t.close();
+    System.clearProperty("apksim.art.glesFail");
+    System.out.println("fallback after lost: " + Gles.status());
+  }
+
+  /** Flutter draws on the GPU only when asked, and never without an EGL display. */
+  private static void flutter() {
+    String software = "--enable-software-rendering";
+    Vm vm = new Vm(List.of(), "flutter");
+    for (Gpu.Renderer r : Gpu.Renderer.values()) for (boolean gles : new boolean[]{true, false}) {
+      Gpu.renderer(r);
+      vm.framework.graphics.gles = gles;
+      Object[] words = SoftwareEngines.words("Lio/flutter/embedding/engine/FlutterJNI;", "nativeInit(Landroid/content/Context;[Ljava/lang/String;)V",
+          new Object[]{null, new String[]{"--enable-impeller=true", "--other"}}, vm);
+      List<Object> out = Arrays.asList((Object[]) words[1]);
+      boolean gpu = r == Gpu.Renderer.METAL && gles && Gles.get() != null;
+      check(out.contains("--other") && out.contains("--enable-impeller=false") && !out.contains("--enable-impeller=true"), "Flutter's switches: " + out);
+      check(out.contains(software) != gpu, r + (gles ? "" : ", no display") + ": " + out);
+    }
   }
 
   public static void main(String[] args) throws Exception {
@@ -424,9 +477,14 @@ public final class GlesTest {
       new Thread(status, "apksim-renderer-query").start();
       check(status.get(2, java.util.concurrent.TimeUnit.SECONDS).contains("gles="), "renderer while initializing");
     }
-    if (args.length > 0) { lost(args[0]); System.out.println("GlesTest OK (software after " + args[0] + ")"); return; }
+    if (args.length > 0) { // in a process of its own: a failure stays
+      if (args[0].equals("lost")) lostAtSwap(); else lost(args[0]);
+      System.out.println("GlesTest OK (software after " + args[0] + ")");
+      return;
+    }
     if (Gles.library() == null) {
       check(!Boolean.getBoolean("gles.required"), "ANGLE libraries required for this Metal run");
+      flutter();
       System.out.println("GlesTest skipped (no ANGLE libraries)");
       return;
     }
@@ -434,6 +492,7 @@ public final class GlesTest {
     GlesTest t = new GlesTest(Gpu.Renderer.AUTO);
     t.more();
     t.close();
+    flutter();
     lost("context");
     System.out.println("GlesTest OK");
   }

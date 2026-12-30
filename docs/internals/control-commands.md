@@ -861,7 +861,9 @@ of a view), `InspectCompose` (layout nodes by reflection, the accessibility stan
 The optional interpreter uses its own main queue. Each settle request tracks frames, future
 callbacks, WebKit loading and optionally a stable node tree independently. Other clients can
 still issue commands while one waits. Frames and fps count framework draws on the guest clock.
-They do not measure frames presented by a host display.
+They do not measure frames presented by a host display. `renderer` (`Gpu.status`) says what draws windows, AGSL and OpenGL ES, why
+it is software, the GPU's counters, and `surfaceFrames`: the buffers that surfaces took, which is where to count Flutter's or a game's
+frames (`frames` is the UI's own and says nothing about them).
 
 NodeSelector parses and matches the same ui find arguments in both engines. In ART, Inspection
 walks visible windows and their accessible nodes, retaining weak view keys for stable IDs.

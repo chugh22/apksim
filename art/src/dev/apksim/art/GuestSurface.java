@@ -177,7 +177,11 @@ final class GuestSurface {
     posted(image, vm.framework.nowNanos());
   }
 
+  /** Buffers that surfaces have taken: the frames of code that draws by itself, which {@code frames} leaves out. */
+  static final java.util.concurrent.atomic.LongAdder POSTED = new java.util.concurrent.atomic.LongAdder();
+
   private void posted(BufferedImage frame, long timestamp) {
+    POSTED.increment();
     if (sink != null) sink.accept(frame, timestamp);
     else vm.framework.surfacePosted();
   }

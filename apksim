@@ -286,7 +286,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --es KEY STRING               art only: string extra for the launch intent (repeatable)
   --ez KEY true|false           art only: boolean extra for the launch intent (repeatable)
   --renderer auto|metal|software
-                                art only: what draws (docs/art.md, "Metal"). auto: shaders and OpenGL ES on the GPU
+                                art only: what draws (docs/art.md, "Metal"). auto: shaders and OpenGL ES on the GPU,
+                                a window once its frames are slow. metal: windows from the first frame, and Flutter
   --translate-arm64             with --allow-native, force ARM64 interpretation for a multi-ABI APK
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
   --control-token-file FILE     the channel answers only connections that first send `auth` and FILE's token

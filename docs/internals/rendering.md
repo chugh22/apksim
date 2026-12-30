@@ -66,8 +66,7 @@ shared between the common pool's threads. Each row depends only on its own, so t
 | One color | 14.5 ms | 0.9 ms | 3.9 ms |
 
 The output matched the old code's in 4,000 random draws (programs, blending, depth, stencil, culling, masks, perspective).
-Not done: a GPU. ANGLE on Metal needs its own library in the sandbox's rules and a second implementation of `ArmGl`'s calls,
-and the CPU path stays for Linux and Windows either way.
+These contexts are what Linux, Windows, a Mac without ANGLE and `--renderer software` have. On the GPU: "ART on the GPU".
 
 Window surfaces can post to a TextureView, standalone SurfaceTexture, ImageReader or ANativeWindow through `GuestSurface`.
 The recordable window config matches even when the app omits the surface type. Java
@@ -134,6 +133,87 @@ The test reads pixels after software posts and swaps with a separate read pbuffe
 from another thread, then checks the reverse direction across native EGL and EGL14.
 The sample's `GlesTest.drawsATriangleIntoAPbuffer` needs `--allow-native --translate-arm64 --no-network`
 on ART because it also reads the GL version from the APK's JNI library.
+
+### ART on the GPU
+
+`--renderer auto|metal|software` (`Gpu.choose`; user page: docs/art.md "Metal"). Needs a Mac, a JDK 22 or newer (`art/ffm`, called through
+`java.lang.foreign`) and not `software`. The software canvas and `SoftwareTriangles` stay as fallback and as the reference of the tests.
+
+**Canvas and AGSL.** `GuestCanvas` records into a `GpuFrame`, whose command list `native/artmetal.m` runs on `libartmetal.dylib`. `GpuCode` writes
+the Metal programs, AGSL's included. In `auto` a window starts in software, since opening Metal would delay the first frame. After
+eight more slow frames (over 6 ms) than quick ones while somebody watches, Metal is made ready on a thread and the window moves.
+Thread CPU ms per frame at 822x1782, software and Metal, on a busy M4 Pro (`GpuBench`):
+
+| | Software | Metal |
+|---|---:|---:|
+| Solid shapes | 10.4 | 2.3 |
+| List | 48.8 | 12.8 |
+| Faded layer | 70.6 | 2.6 |
+| Photo | 44.9 | 2.1 |
+| Gradient | 69.1 | 2.1 |
+| Blurred list | 239 | 3.1 (GPU 16.6) |
+| Graphics fixture | 13.5 | 6.2 |
+| Compose app | 12.8 | 8.9 |
+
+It is not better everywhere: the Compose app's median wall time was worse on Metal in that run (62.5 against 42.6 ms), and first frames were
+slower in single busy runs (compose 3233 against 2960 ms, graphics fixture 1391 against 915). That is why `auto` waits.
+
+**OpenGL ES.** `SoftwareEgl` keeps EGL for both kinds: handles, windows, pacing, errors. A context is on ANGLE (`Context.gpu`, `Gles`,
+`art/ffm/Angle.java`) or in software, and so is its whole share group. `gles.txt` lists the 252 functions with a rule for each pointer; Java's
+and ARM64's calls go through the same table. The library never sees an address of the guest: data is copied each way, a mapped buffer is a
+copy, client arrays are copied at each draw. A surface is a pbuffer that a swap reads back, top row first. One lock covers all calls.
+
+- This ANGLE has no robust access. Index buffers are checked here against the arrays' length; the range of a vertex *buffer* is not.
+- Its pbuffers have no size until a first full draw, which lost scissored clears: an internal context clears each new one.
+- External textures are 2D ones, with the shaders rewritten. The extension list is an allow list.
+- Contexts are always ES 3.0, so an app that asked for 2 reads "OpenGL ES 3.0.0 (ANGLE ...)".
+- ANGLE detaches a deleted texture by name, so with a reused name the older attachment goes too.
+- Not translated: the types in `glGetActiveUniformsiv`, and external textures as framebuffer attachments.
+- ANGLE is not in the release. `Gles.library` looks where `scripts/gles.sh` does.
+
+Median ms of a frame at 822x1782 with the copy back (`GlesBench`, busy M4 Pro). At most 0.054% of pixels differed by more than 3 of 255,
+and in `GlesTest`'s nine scenes none differed by more than 2. The footprint stayed at 259-263 MB over 1200 frames.
+
+| | Software | GPU |
+|---|---:|---:|
+| Clear | 1.9 | 7.4 |
+| Full-screen texture | 59.4 | 7.9 |
+| Eight blended layers | 792 | 7.9 |
+| 20,000 triangles | 704 | 38.7 |
+| 300 draws | 674 | 22.5 |
+
+The copy back is the floor of about 7 ms. Not done: handing the IOSurface to the window without it.
+
+**Flutter** (`SoftwareEngines`). Skia draws right on ANGLE. Impeller's OpenGL ES backend starts too, but thin lines come out stippled: it
+smooths edges only with `EXT_multisampled_render_to_texture`, which this ANGLE lacks. Three interleaved pairs in the sandbox, an animated
+fixture: 2.4-2.8 frames a second in software and 3.6-4.4 on the GPU (the translated ARM64 code is the limit), first frame 1.9-2.8 s and
+2.6-3.7 s, footprint 163-169 and 401-403 MB. So `auto` keeps software and `metal` takes the GPU. If ANGLE fails after Flutter has started
+that way, Flutter gets a software context, which was not tried.
+
+**Failures** for tests: `-Dapksim.art.gpuFail=open|compile|memory|submit` and `-Dapksim.art.glesFail=open|context|surface|lost`.
+`-Dapksim.art.renderer=AUTO` gives the engine's unit tests the GPU; they are in software otherwise.
+Checked headless only: no window was opened on Metal, and OpenGL ES was not tried on a warm standby.
+
+### Vulkan for the ART engine
+
+Feasible, not built. `scripts/art-vulkan-probe.sh` loads a Vulkan library directly, without a window, draws a triangle at 822x1782 and
+reads it back. The emulator's two both drew it right on an M4 Pro (busy, outside the sandbox):
+
+| | Vulkan | Device extensions | Ready | A frame |
+|---|---|---:|---:|---:|
+| MoltenVK | 1.1.323 | 128 | 595 ms | 0.39 ms |
+| KosmicKrisp | 1.3.348 | 94 | 1603 ms | 0.47 ms |
+
+Neither has geometry shaders or wide lines. Both have ETC2, ASTC and robust buffer access. So the driver is there, and the work is the bridge:
+
+- **Structs.** Vulkan 1.1 has 165 functions and 176 structs, 121 of them with pointers, plus `pNext` chains; 1.3 has 215 functions. Guest pages are
+  Java arrays (`ArmMemory`), so each struct must be copied deeply, both ways, by a table made from `vk.xml`. `gles.txt`'s approach
+  carries over, its size does not.
+- **Mapped memory.** Apps keep buffers mapped and write to them while the GPU reads. That needs guest pages that are native memory, or a
+  copy of every mapped range at each submit and fence. This decides the design, so try it first.
+- **Windows.** `VK_KHR_android_surface` and swapchains over `ANativeWindow`, and `AHardwareBuffer` import for video and camera.
+
+Until then `ArmGl` answers `vkCreateInstance` with `VK_ERROR_INCOMPATIBLE_DRIVER`, which apps with an OpenGL ES path take as "use that".
 
 ### ART frame timing
 

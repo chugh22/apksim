@@ -91,11 +91,12 @@ dependencies on the app's private libraries and process-wide ELF symbol groups a
 ### Flutter, React Native and Go
 
 - **Flutter** apps run, with real text, taps, text fields, dialogs and recreation. The engine starts them with software
-  rendering, because there is no GPU for native code: `--enable-impeller=false --enable-software-rendering`.
+  rendering, which launches faster and takes less memory: `--enable-impeller=false --enable-software-rendering`. With `--renderer metal`
+  and ANGLE ([Metal](art.md#metal)) it draws with Skia on OpenGL ES. Impeller stays off, because ANGLE lacks the extension it smooths edges with.
 - **React Native** apps run with Hermes, Fabric, Reanimated, Yoga and Expo modules. A bundle of plain JavaScript instead of
   Hermes bytecode is slow to start: with 11 MB, a video conference app takes 12 seconds to its first screen on an idle M-series Mac, and longer on a busy one. JavaScriptCore is untested.
 - **Go** libraries run, goroutines, garbage collector and HTTP server included.
-- **Software OpenGL ES** supports EGL window surfaces on `ANativeWindow` and pbuffers.
+- **OpenGL ES** runs on the Mac's GPU when ANGLE is installed ([Metal](art.md#metal)), for ARM64 code too. Otherwise software OpenGL ES supports EGL window surfaces on `ANativeWindow` and pbuffers.
   Java EGL14 and translated native EGL share handles and current bindings. The ES 2 and ES 3
   subset draws textured and colored triangles with depth, culling and blending.
   [Rendering limits](art.md) include the shader subset and missing framebuffer objects.
