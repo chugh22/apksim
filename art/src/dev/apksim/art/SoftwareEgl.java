@@ -142,7 +142,10 @@ final class SoftwareEgl {
     int unpackAlignment = 4, packAlignment = 4;
     final java.util.Set<Integer> enabled = new java.util.HashSet<>(java.util.Set.of(0xbd0)); // dithering
     final int[] viewport = new int[4];
-    void error(int code) { if (error == 0) error = code; }
+    void error(int code) {
+      if (gpu != null) gpu.error(code);
+      else if (error == 0) error = code;
+    }
   }
   /** Front and back faces have separate state and share one 8-bit stencil plane. */
   static final class Stencil {
@@ -191,8 +194,8 @@ final class SoftwareEgl {
   // went away. Neither its framebuffer nor the guest's discarded snapshots need to stay live.
   private final java.util.Set<Pictures> windows = new java.util.HashSet<>();
 
-  // Surfaces that a context on the GPU has drawn to: their buffers go with the surface or the display.
-  private final Set<Surface> drawn = new HashSet<>();
+  // Surfaces that a context on the GPU has drawn to: their buffers go once they are destroyed and in no thread's binding.
+  private final Set<Surface> drawn = new HashSet<>(), doomed = new HashSet<>();
 
   private static void releaseGpu(Surface s) {
     Gles gles = s.gpu == null ? null : Gles.opened();
@@ -272,7 +275,13 @@ final class SoftwareEgl {
 
   // Destroy and the last terminate invalidate handles immediately. A current context
   // keeps its share group until unbound, even on another thread or display generation.
-  private void collectContexts() {
+  private void collect() {
+    doomed.removeIf(s -> {
+      for (var entry : bindings.entrySet())
+        if ((entry.getValue().draw.data == s || entry.getValue().read.data == s) && entry.getKey().isAlive()) return false;
+      releaseGpu(s);
+      return true;
+    });
     pending.removeIf(c -> {
       for (var entry : bindings.entrySet())
         if (entry.getValue().context.data == c && entry.getKey().isAlive()) return false;
@@ -356,7 +365,7 @@ final class SoftwareEgl {
     Binding was = bindings.remove(Thread.currentThread());
     if (was != null && ((Context) was.context.data).gpu != null) ((Context) was.context.data).gpu.unbind();
     errors.remove();
-    if (!pending.isEmpty()) collectContexts();
+    if (!pending.isEmpty() || !doomed.isEmpty()) collect();
   }
 
   private record Post(int[] pixels, int width, int height, boolean fixed, long time) {}
@@ -425,7 +434,7 @@ final class SoftwareEgl {
           contexts.clear();
           config = null;
           for (Obj obj : exported.values()) if (obj.data instanceof Surface s) s.disconnect();
-          drawn.forEach(SoftwareEgl::releaseGpu);
+          doomed.addAll(drawn);
           drawn.clear();
           windows.forEach(Pictures::close);
           windows.clear();
@@ -512,8 +521,7 @@ final class SoftwareEgl {
           Handle h = (Handle) ((Obj) a[1]).data;
           if (h instanceof Surface s) {
             s.disconnect();
-            drawn.remove(s);
-            releaseGpu(s);
+            if (drawn.remove(s)) doomed.add(s);
             if (windows.remove(s.pictures)) s.pictures.close();
           }
           exported.remove(h.id);
@@ -603,7 +611,7 @@ final class SoftwareEgl {
     } catch (IndexOutOfBoundsException | IllegalArgumentException e) {
       return fail(vm, type, BAD_ATTRIBUTE);
     } finally {
-      if (!pending.isEmpty()) collectContexts();
+      if (!pending.isEmpty() || !doomed.isEmpty()) collect();
     }
   }
 

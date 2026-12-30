@@ -363,7 +363,7 @@ final class Angle extends Gles {
   /** Bytes of a pixel, or 0 for a combination that the library refuses. */
   private static int pixel(int format, int type) {
     switch (type) {
-      case 0x8363, 0x8033, 0x8034 -> { return 2; }
+      case 0x8363, 0x8033, 0x8034, 0x8365, 0x8366 -> { return 2; }
       case 0x8368, 0x8c3b, 0x8c3e, 0x84fa -> { return 4; }
       case 0x8dad -> { return 8; }
       case 0x1400, 0x1401, 0x1402, 0x1403, 0x1404, 0x1405, 0x1406, 0x140b, 0x8d61 -> {}
@@ -372,8 +372,8 @@ final class Angle extends Gles {
     int channels = switch (format) {
       case 0x1903, 0x1906, 0x1909, 0x1902, 0x8d94 -> 1;
       case 0x190a, 0x8227, 0x8228 -> 2;
-      case 0x1907, 0x8d98 -> 3;
-      case 0x1908, 0x8d99, 0x80e1 -> 4;
+      case 0x1907, 0x8d98, 0x8c40 -> 3;
+      case 0x1908, 0x8d99, 0x80e1, 0x8c42 -> 4;
       default -> 0;
     };
     return channels * width(type);
@@ -400,7 +400,9 @@ final class Angle extends Gles {
     @Override boolean bind(SoftwareEgl.Surface draw, SoftwareEgl.Surface read) {
       LOCK.lock();
       try {
+        Object was = draw.gpu, wasRead = read.gpu;
         if (!pbuffer(draw) || !pbuffer(read)) return false;
+        if (BOUND.get() == this && this.draw == draw && this.read == read && was == draw.gpu && wasRead == read.gpu) return true;
         if (invoke(makeCurrent, display, ((Pbuffer) draw.gpu).handle, ((Pbuffer) read.gpu).handle, handle) == 0) return false;
         this.draw = draw;
         this.read = read;
@@ -445,7 +447,9 @@ final class Angle extends Gles {
       if (p.width != s.width || p.height != s.height) return true; // nothing of this size has been drawn
       finish();
       LOCK.lock();
+      long apart = read == s ? 0 : ((Pbuffer) read.gpu).handle; // the application reads from another surface
       try {
+        if (apart != 0) invoke(makeCurrent, display, p.handle, p.handle, handle);
         int waiting = (int) invoke(fnError);
         if (error == 0) error = waiting;
         int frame = state(0x8caa), pack = state(0x88ed);
@@ -471,7 +475,11 @@ final class Angle extends Gles {
         for (int y = 0; y < s.height; y++)
           MemorySegment.copy(out, JAVA_INT, 4L * s.width * (s.height - 1 - y), s.pixels, y * s.width, s.width);
         return true;
-      } finally { done(); LOCK.unlock(); }
+      } finally {
+        if (apart != 0) invoke(makeCurrent, display, p.handle, apart, handle);
+        done();
+        LOCK.unlock();
+      }
     }
 
     // ---- small things, under the lock ----
@@ -482,7 +490,7 @@ final class Angle extends Gles {
       return MemorySegment.ofAddress(one).reinterpret(64).get(JAVA_INT, 0);
     }
 
-    private void error(int code) { if (error == 0) error = code; }
+    @Override void error(int code) { if (error == 0) error = code; }
 
     /** The external texture of the active unit, bound to the unit's 2D target. Gives the one to put back. */
     private int swap() {
@@ -662,11 +670,6 @@ final class Angle extends Gles {
         if (sync == null) { error(0x501); return 0; }
         v[i] = sync;
       }
-      int restore = -1;
-      if (v.length > 0 && (int) v[0] == EXTERNAL && name.contains("TexParameter")) {
-        restore = swap();
-        v[0] = TEXTURE_2D;
-      }
       MemorySegment[] outs = null;
       for (int i = 0; i < f.args.length; i++) {
         String rule = f.args[i];
@@ -680,6 +683,7 @@ final class Angle extends Gles {
           if (state(reads ? 0x88ed : 0x88ef) != 0) { v[i] = p[i].value(); continue; }
           if (p[i].offset()) continue;
           long size = image(name, v, reads);
+          if (size < 0) return 0;
           MemorySegment data = take(size);
           p[i].in(data); // before a read too: it leaves the bytes between rows alone, and all of them after an error
           v[i] = data.address();
@@ -690,14 +694,19 @@ final class Angle extends Gles {
           if (state(0x88ef) != 0) { v[i] = p[i].value(); continue; }
           if (p[i].offset()) continue;
         }
-        MemorySegment data = take(size(rule, v));
+        long size = size(rule, v);
+        if (size > LARGEST) { error(0x501); return 0; }
+        MemorySegment data = take(size);
         p[i].in(data);
         v[i] = data.address();
         if (kind == '>') { if (outs == null) outs = new MemorySegment[f.args.length]; outs[i] = data; }
       }
       if (name.startsWith("glDelete")) forget(name, v);
+      boolean external = v.length > 0 && (int) v[0] == EXTERNAL && name.contains("TexParameter");
+      int plain = external ? swap() : 0;
+      if (external) v[0] = TEXTURE_2D;
       long result = invoke(f, v);
-      if (restore >= 0) invoke(bindTexture, TEXTURE_2D, restore);
+      if (external) invoke(bindTexture, TEXTURE_2D, plain);
       if (outs != null) {
         if (name.equals("glGetActiveUniform") && outs[5] != null && outs[6] != null && outs[5].get(JAVA_INT, 0) == 0x8b5e) {
           var ours = share.programs.get((int) v[0]);
@@ -726,21 +735,25 @@ final class Angle extends Gles {
       int times = rule.indexOf('a');
       if (times < 0) return Long.parseLong(rule.substring(1));
       long unit = times == 1 ? 1 : Long.parseLong(rule.substring(1, rule.charAt(times - 1) == '*' ? times - 1 : times));
-      return unit * Math.max(0, Math.min(LARGEST, v[Integer.parseInt(rule.substring(times + 1))]));
+      return unit * Math.max(0, Math.min(LARGEST + 1, v[Integer.parseInt(rule.substring(times + 1))]));
     }
 
-    /** The bytes that an image takes in client memory, from its first to its last. */
+    /** The bytes that an image takes in client memory, from its first to its last. -1 after an error. */
     private long image(String name, long[] v, boolean reads) {
       boolean solid = name.endsWith("3D"), sub = name.startsWith("glTexSub");
       int at = reads ? 2 : sub ? solid ? 5 : 4 : 3;
       long w = v[at], h = v[at + 1], d = solid ? v[at + 2] : 1;
       int format = at + 2 + (solid ? 1 : 0) + (name.startsWith("glTexImage") ? 1 : 0);
       int pixel = pixel((int) v[format], (int) v[format + 1]);
-      if (w <= 0 || h <= 0 || d <= 0 || pixel == 0 || w > 1 << 15 || h > 1 << 15 || d > 1 << 15) return 0;
+      if (pixel == 0) { error(0x500); return -1; }
+      if (w < 0 || h < 0 || d < 0 || w > 1 << 14 || h > 1 << 14 || d > 1 << 14) { error(0x501); return -1; }
+      if (w == 0 || h == 0 || d == 0) return 0;
       int align = state(reads ? 0xd05 : 0xcf5), length = state(reads ? 0xd02 : 0xcf2), rows = state(reads ? 0xd03 : 0xcf3),
           pixels = state(reads ? 0xd04 : 0xcf4), height = solid ? state(0x806e) : 0, images = solid ? state(0x806d) : 0;
       long row = ((length > 0 ? length : w) * pixel + align - 1) / align * align;
-      return ((images + d - 1) * (height > 0 ? height : h) + rows + h - 1) * row + (pixels + w) * pixel;
+      long size = ((images + d - 1) * (height > 0 ? height : h) + rows + h - 1) * row + (pixels + w) * pixel;
+      if (size > LARGEST) { error(0x505); return -1; }
+      return size;
     }
 
     /** A query whose number of values depends on what is asked: where two calls with different memory agree, it wrote. */
@@ -1044,8 +1057,8 @@ final class Angle extends Gles {
           return null;
         }
         case "glMapBufferRange" -> {
-          Mapped m = map((int) a[0], number(a[1]), number(a[2]), (int) a[3], null);
-          return m == null ? null : m.java;
+          Mapped m = map((int) a[0], number(a[1]), number(a[2]), (int) a[3], a.length > 4 ? (ArmMemory) a[4] : null);
+          return m == null ? null : m.java != null ? m.java : (Object) (m.base + m.offset);
         }
         case "glGetBufferPointerv" -> {
           LOCK.lock();

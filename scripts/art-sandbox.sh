@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sourced by the launcher for `--engine art` on a Mac. Its sandbox-exec profile (docs/internals/launch.md, "The ART
 # sandbox"). Later rules win. The sandbox matches real paths in the disk's own letter case, which /bin/realpath prints.
-# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE and TEST_APK.
+# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE, TEST_APK and ART_GLES.
 # OPTIONs are the -D properties its option loop made. It sets ART_SANDBOX (the
 # command in front of java) and ART_PROPS, and moves to /.
 
@@ -88,6 +88,7 @@ art_sandbox() {
   [[ "$java" == */* ]] || java="$(type -P "$java")" || art_sandbox_die "no java on PATH"
   # Input files, each readable by itself. What is missing is the engine's to report.
   for e in "$apk" "${TEST_APK:-}" "${CONTROL_TOKEN_FILE:-}" "${APKSIM_ART_FFMPEG:-}" "${HEADERS_FILE:-}"; do [[ -n "$e" ]] && files+=("$e"); done
+  [[ -z "${ART_GLES:-}" ]] || files+=("$ART_GLES/libEGL.dylib" "$ART_GLES/libGLESv2.dylib")
   for i in "${!files[@]}"; do [[ -f "${files[i]}" ]] || unset "files[i]"; done
   # A new scratch folder: one that a killed launch with this PID left may hold links.
   [[ ! -L "$STATE/tmp" ]] || art_sandbox_die "$STATE/tmp is a link"

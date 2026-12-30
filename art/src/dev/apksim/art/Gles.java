@@ -27,6 +27,8 @@ abstract class Gles {
     abstract Object gl(String name, Object[] a);
     /** A call with the arguments in an ARM64 processor's registers and on its stack. */
     abstract long gl(String name, ArmCpu cpu, ArmMemory mem, ArmLibc libc);
+    /** An error for glGetError that was found outside the library. */
+    abstract void error(int code);
     /** Copies the surface into its pixels, top row first. False when the device is lost. */
     abstract boolean read(SoftwareEgl.Surface s);
     abstract void release();

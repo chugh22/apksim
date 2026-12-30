@@ -1251,7 +1251,7 @@ art_warm() {
   elif [[ "$OS" == Linux && ( "${APKSIM_STANDBY:-}" == 1 || "${APKSIM_STANDBY:-}" == cold ) ]]; then on=1; fi
   [[ -n "$on" && "${APKSIM_STANDBY:-}" != cold && -x "$CLIENT" && -z "$STANDBY_SOCK" && ( -z "${NO_SANDBOX:-}" || -n "$ART_BARE" ) &&
      ${#ART_JVM_ARG[@]} -eq 0 && ${#ART_PROFILE_ARGS[@]} -eq 0 ]] || return 0
-  [[ -z "${APKSIM_NOCACHE:-}${APKSIM_SANDBOX_TEST:-}${APKSIM_JAVA:-}${APKSIM_ART_FFMPEG:-}${APKSIM_STANDBY_SLOT:-}${TZ:-}" &&
+  [[ -z "${APKSIM_NOCACHE:-}${APKSIM_SANDBOX_TEST:-}${APKSIM_JAVA:-}${APKSIM_ART_FFMPEG:-}${APKSIM_STANDBY_SLOT:-}${TZ:-}${APKSIM_GLES_DIR:-}" &&
      -z "${JAVA_TOOL_OPTIONS:-}${JDK_JAVA_OPTIONS:-}${_JAVA_OPTIONS:-}" ]] || return 0
   local -a a=(${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"})
   local n=$((${#a[@]} - 1)) i=0 headless="" net="" control="" native=""
@@ -1325,6 +1325,14 @@ if [[ -n "${ENGINE:-}" ]]; then
             -f "$ROOT/work/release" && -r "$ROOT/work/art.classlist" ]] && art_package_archive "$ROOT" "$STATE"; then
       ART_ARCHIVE=(-XX:ArchiveRelocationMode=0 "-XX:SharedArchiveFile=$STATE/cache/cds/art.jsa")
     fi
+    # OpenGL ES on the GPU (docs/art.md, "Metal"): ANGLE from the same places as for the default engine.
+    ART_GLES=""
+    for e in "${APKSIM_GLES_DIR:-}" "$ROOT/work/runtime/gles" "$VERSIONS/gles" \
+        "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}}/emulator/lib64/gles_angle" "$HOME/Library/Android/sdk/emulator/lib64/gles_angle"; do
+      [[ "$OS" == Darwin && -n "$e" && -r "$e/libEGL.dylib" && -r "$e/libGLESv2.dylib" ]] || continue
+      ART_GLES="$(cd "$e" && pwd -P)"
+      break
+    done
     # Nothing but a --no-sandbox on this command line turns the sandbox off: not a saved one, APKSIM_NOCACHE or APKSIM_SANDBOXED.
     ART_SANDBOX=() ART_PROPS=() ART_EXEC=exec
     if [[ "$OS" == Darwin && -z "$ART_BARE" ]]; then
@@ -1348,7 +1356,7 @@ if [[ -n "${ENGINE:-}" ]]; then
       ${ART_PROPS[@]+"${ART_PROPS[@]}"} ${ART_NATIVE:+"@$ROOT/art/jvm-native.options"} \
       ${ART_C2:+"@$ROOT/art/jvm-c2.options"} \
       ${ART_DEBUG:+"-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=$ART_DEBUG"} \
-      "-Dapksim.state=$STATE" \
+      "-Dapksim.state=$STATE" "-Dapksim.gles.dir=$ART_GLES" \
       "-Dapksim.skinsDir=${APKSIM_SKINS_DIR:-$SKINS_DEFAULT}" "-Dapksim.skinsShared=${APKSIM_SKINS:-}" \
       -jar "$ROOT/work/art.jar" \
       ${ART_PROFILE_ARGS[@]+"${ART_PROFILE_ARGS[@]}"} ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
