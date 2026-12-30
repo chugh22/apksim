@@ -419,6 +419,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
   A native window can request a fixed buffer size. ART scales that buffer to the window.
   A SurfaceTexture receives the buffer at the size the app drew.
+  `--gles off` (the default is `on`) gives no display from `eglGetDisplay`, in Java and in native code, so that you can
+  check how an app does without OpenGL.
   The CPU renderer draws indexed and non-indexed triangles, strips and fans, with matrix transforms,
   vertex colors, depth testing, culling and blending. Java and native EGL can set presentation
   timestamps for an `ImageReader` or standalone `SurfaceTexture`. The GLSL ES 1.00 and 3.00 subset
@@ -516,7 +518,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `--instrument` in this mode.
   There is no host autofill. For an offline run, leave native code disabled or explicitly select
   `--allow-native --translate-arm64 --no-network`. This combination forces the Java interpreter for guest
-  ARM64 libraries and excludes host JNI. There is no standby, translation cache or dependency on the normal runtime's jars.
+  ARM64 libraries and excludes host JNI. There is no translation cache or dependency on the normal runtime's jars.
+  `--gles off` gives the app a device without an EGL display, as described above. `--move-shared-data` is accepted and has
+  nothing to do: the translator reads library code from guest memory, so data and code may share a page.
 - Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
   `drag X Y X2 Y2`, `hover X Y` (the mouse with no button down), `pinch CX CY FROM TO`, `key NAME [COUNT] [ctrl|shift|alt|meta]`, `type TEXT`, `keyboard status`, `back`, `backgesture start X Y left|right`, `backgesture progress X Y P`, `backgesture cancel|commit`, `recreate`, `home`, `resume`, `process-death`, `lock`, `unlock`, `timezone ZONE`, `clock TIME`, `animscale N`, `jobs [run ID]`, `services`, `logcat on|off`, `shot FILE`, `redraw`, `stats` and `quit`.
   `backgesture` is a back swipe: an app that opted in to platform back gets its progress, and `start` answers where Back
@@ -525,6 +529,28 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `open URI` can deliver a matching scheme to the current exported singleTop activity. It does not
   open a host browser. Prefix a command with `checked` to get an explicit `ok` or `failed`. Exit status is 0 for completion,
   2 for invalid options, input or unsupported APIs, 10 for an uncaught guest exception and 124 for a timeout.
+
+## Warm launches
+
+On a Mac, a headless launch leaves a standby behind: a JVM that has already started the engine and drawn a small app of
+apksim's own. The next headless launch hands its APK, options and terminal to that process instead of starting a JVM. It
+prints, exits and answers Ctrl-C as a cold launch does. On Linux set `APKSIM_STANDBY=1` to have them.
+
+Medians of seven headless launches each of the Compose sample, Apple Silicon Mac, JDK 24:
+
+| | Cold | Warm |
+|---|---:|---:|
+| First frame | 688 ms | 492 ms |
+| Command to exit, with `--exit-after-first-frame` (five alternating pairs) | 1,114 ms | 505 ms |
+| Footprint 5 s after the first frame (three each) | 85 MB | 102 MB |
+
+- A standby takes one launch and is then that launch. The next one starts two seconds later. A waiting one has a
+  footprint of about 60 MB, and quits after an hour, when `work/art.jar` changes, or when the system runs short of memory.
+- It runs in the same sandbox as other launches, with no access to files you name. So a launch with an option that needs
+  such access (`--data-slots`, `--shot`, `--network replay`, `--instrument`, `--adb` and others) starts cold. So does one with a
+  window, a `--jvm` option, saved launch options in a device profile, or an app that needs the optimizing compiler
+  (Flutter, plain JavaScript bundles).
+- `APKSIM_STANDBY=0` turns this off for a launch. `apksim --stop-standbys` ends those that wait.
 
 ## The Mac sandbox
 
@@ -595,8 +621,8 @@ of each engine after warming their caches. It samples `stats` six seconds after 
 idle interval and comparison from `scripts/startup-gate.py`. For each APK the median must stay within the
 `scripts/footprint-gate.json` idle allowance of 5% plus 2 MiB above the local default engine. The optional
 `--min-saving 50` also requires the interpreter's median to be at least 50% lower on **each** screen. Build the sample and enable SQLite for
-both of the sample's activities to take part. The Mac startup gate, warm starts and standby measurements
-remain separate.
+both of the sample's activities to take part. The Mac startup gate remains separate. Without `--cold`, `bench.py --engine art
+--headless` measures cold and warm launches in turn.
 
 An example on Linux x86-64 with JDK 24.0.2, using three pairs per screen and standby disabled, gave these
 process medians. Results depend on the host, JDK and APK.
@@ -694,6 +720,10 @@ interleaved launches of each build, from the tap to the new screen, M-series Mac
 | A podcast app's first tab (views) | 133 ms | 108 ms | 15% fewer |
 | Its second tab | 107 ms | 84 ms | 18% fewer |
 | A dialog of a notification app (views) | 201 ms | 174 ms | 14% fewer |
+
+Later, inlining only small methods into the engine's compiled code (`-XX:C1MaxInlineSize=20` in place of the JVM's 35) cut the
+work of its compiler. Scrolling the Compose sample took 4.75 ms of CPU per frame instead of 5.46 (medians
+of four alternating launches), and an app's first seconds 10% less CPU. First frames did not change.
 
 First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: young generations of 12 and
 16 MB, which collect less often and pause longer, two or three C1 threads, lower C1 thresholds, and filling the straight part of

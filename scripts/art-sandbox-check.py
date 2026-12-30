@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 
 import art_jdk
@@ -114,7 +115,7 @@ class Bench:
             self.file(self.state / path)
         self.file(self.home / "app.apk", KEYBOARD.read_bytes())
         # Give even the unsandboxed probes a clean environment and a disposable home.
-        self.env = dict(HOME=str(self.home), APKSIM_HOME=str(self.state), APKSIM_NO_DEFAULTS="1",
+        self.env = dict(HOME=str(self.home), APKSIM_HOME=str(self.state), APKSIM_NO_DEFAULTS="1", APKSIM_STANDBY="0",
                         APKSIM_JDK=str(art_jdk.home()), LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         self.tcp = socket.create_server(("127.0.0.1", 0))
         self.unix = socket.socket(socket.AF_UNIX)
@@ -422,6 +423,7 @@ def check_app(b):
     run = b.run("--allow-native", "--translate-arm64", "--no-network", apk=arm)
     check(run.returncode == 0 and "interpreting ARM64" in run.stderr and "first-frame" in run.stderr, run.stderr[-1500:])
     print("ok   offline ARM64 translation with explicit opt-in")
+    check_standby(b, apk, cases={**probes, "lsopen": ("l", "-")}, environment=environment)
 
 
 class Instance:
@@ -473,6 +475,104 @@ class Instance:
             self.file.close()
         if kind is None and not self.fails:
             check(self.code == 0, (self.code, self.log[-2000:]))
+
+
+class Standbys:
+    """Standbys of this test's own state folder, their sockets in its short folder."""
+    def __init__(self, b, extra=None):
+        self.b = b
+        self.env = {**b.env, "TMPDIR": str(b.link), "APKSIM_STANDBY": "1", "APKSIM_COLD_WHY_LOG": "1", **(extra or {})}
+
+    def names(self, flags):
+        """The socket's path, and the lines a launch leaves nothing of."""
+        out = subprocess.run([ROOT / "work/runtime/apksim-client", "sock", f"{ROOT}:{self.b.state}", flags], env=self.env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        return Path(out), Path(out + ".pid"), Path(out + ".log")
+
+    def spawn(self, *flags):
+        for flag in flags:
+            subprocess.run([ROOT / "apksim", "--spawn-standby", flag, "1"], env=self.env, check=True, timeout=20)
+        for flag in flags:
+            self.wait(flag)
+
+    def wait(self, flag):
+        sock, pid, log = self.names(flag)
+        for _ in range(400):
+            if sock.exists() and log.exists() and "standby: ready" in log.read_text(errors="replace"):
+                return int(pid.read_text())
+            time.sleep(0.05)
+        raise AssertionError(f"standby {flag} did not start: {log.read_text(errors='replace')[-1500:] if log.exists() else 'no log'}")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def check_standby(b, apk, cases, environment):
+    """A launch that a waiting JVM takes has the sandbox, the output and the exit code of a cold one."""
+    socket_folder = b.link
+    cases = {**cases, "apk": ("r", apk), "w-names": ("w", socket_folder / "new"), "standby": ("u", "")}
+    warm = Standbys(b)
+    # The probes' native code would connect to the standby waiting for the next launch.
+    cases["standby"] = ("u", warm.names("a")[0])
+    warm.env.update(environment(cases))
+    try:
+        warm.spawn("acj", "ascj", "ac", "a")
+        found = {}
+        for flag, options in (("acj", ()), ("ascj", ("--no-sandbox",))):
+            pid = warm.wait(flag)
+            with Instance(b, "--allow-native", *options, apk=os.path.relpath(apk, b.link), env=warm.env, cwd=b.link) as app:
+                check("cold launch" not in app.log, app.log[-1500:])
+                check(app.process.pid != pid and alive(pid), "the standby did not take the launch")
+                info = (b.state / f"tmp/{pid}/launch.info").read_text()
+                check(f"apk={b.link}/{os.path.relpath(apk, b.link)}\n" in info, info)
+                app.ok(f"shot warm{flag}.png")  # in the folder the launch was typed in
+                check((b.link / f"warm{flag}.png").stat().st_size > 1000, "no picture")
+                app.ok("open gapsfixture://syscall")
+            check(not alive(pid), "the instance outlived its launch")
+            if not options:
+                check(not (b.state / f"tmp/{pid}").exists(), "the scratch folder was left")
+            check(all("cold launch" not in line for line in app.log.splitlines()), app.log[-800:])
+            found[flag] = answers(app.log, cases)
+            (b.link / "new").unlink(missing_ok=True)
+        judge("an app's native method in a warm launch", found["acj"], found["ascj"], {"options", "tcp"})
+        # The app's crash, a refused option value and a killed launcher, as in a cold launch.
+        with Instance(b, apk=apk, env=warm.env, fails=True) as app:
+            app.send("open gapsfixture://syscall")
+        check("cold launch" not in app.log and "art: app exception" in app.log and app.code == 10, (app.code, app.log[-800:]))
+        results = []
+        for env in (warm.env, None):
+            run = b.run("--activity", ".Missing", env=env)
+            results.append((run.returncode, run.stdout, run.stderr.replace("[apksim] experimental art engine", "")))
+        check(results[0] == results[1] and results[0][0] == 2, results)
+        pid = warm.wait("ac")  # the one started after the crash
+        app = Instance(b, env=warm.env)
+        with app:
+            check("cold launch" not in app.log, app.log[-800:])
+            app.fails = True
+            app.process.kill()
+        for _ in range(100):
+            if not alive(pid):
+                break
+            time.sleep(0.05)
+        check(not alive(pid), "the instance outlived its killed launcher")
+        # What a standby's sandbox does not cover starts cold and leaves it alone.
+        pid = warm.wait("a")
+        run = b.run("--shot", b.link / "cold.png", env=warm.env)
+        check(run.returncode == 0 and (b.link / "cold.png").exists() and alive(pid), run.stderr[-800:])
+        check(warm.names("a")[0].exists(), "a cold launch took the standby")
+    finally:
+        # Refills wait up to 3 s before they claim their names.
+        time.sleep(3.5)
+        stopped = subprocess.run([ROOT / "apksim", "--stop-standbys"], env=warm.env, capture_output=True, text=True, timeout=60)
+    check(stopped.returncode == 0 and "stopped standby" in stopped.stdout, stopped)
+    left = [p.name for p in b.link.iterdir() if p.name.endswith((".sock", ".pid"))]
+    check(not left, left)
+    print("ok   warm launches: folder, exit codes, clean-up, a killed launcher and --stop-standbys")
 
 
 def check_repro(b):

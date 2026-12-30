@@ -452,6 +452,12 @@ def surface_facts(cmd):
         got = re.findall(r"^I/replacedfixture: (.*?)\r?$", text, re.M)
         check(result.returncode == 0 and got == want, (activity, got, text[-2000:]))
         print("replaced-class-fixture", activity, len(got), "facts about EGL")
+    # Without OpenGL the same code gets no display, as on a device that has none. The other option has nothing to change here.
+    result = subprocess.run([*cmd, "--headless", "--no-network", "--gles", "off", "--move-shared-data", "--timeout", "60",
+                             "--activity", "dev.apksim.replacedfixture/.EglActivity", apk], capture_output=True, timeout=80)
+    text = result.stderr.decode("utf-8", "replace")
+    check(result.returncode == 0 and "I/replacedfixture: room for no config: false, -1" in text.splitlines(), ("--gles off", text[-2000:]))
+    print("replaced-class-fixture EglActivity gets no display with --gles off")
 
 
 def view_facts(cmd):
@@ -542,7 +548,7 @@ def view_drag(cmd):
 def bad_inputs(cmd, tmp):
     for flags in (["--translate-arm64"], ["--allow-native", "--no-network"], ["--ez", "flag", "yes"],
                   ["--ez", "flag"], ["--instrument", FOCUS], ["--activity", "Missing"], ["--device", "unsupported"],
-                  ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["-e", "class", "Missing"],
+                  ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["--gles", "maybe"], ["-e", "class", "Missing"],
                   ["--bluetooth", "maybe"], ["--biometrics", "maybe"], ["--ble", "invalid-peripheral"], ["--health", "unknown"],
                   ["--network", "bogus", tmp / "unsupported.har"],
                   ["--network", "replay", tmp / "missing.har"], ["--network-profile", "bandwidth:-1"], ["--permissions", "all"], ["--adb", "65536"], ["--adb", "auto", "--control", "auto", "--control-token-file", tmp / "test token"]):

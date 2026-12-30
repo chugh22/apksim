@@ -640,6 +640,12 @@ if [[ "${1:-}" == --spawn-standby ]]; then
   # A reserve request starts at most one JVM. It must not chain another behind the shell's back.
   if [[ "${4:-}" == --reserve ]]; then export APKSIM_STANDBYS=1; else export APKSIM_STANDBYS="$POOL"; fi
   ARGS=(--standby "$SOCK")
+  # a: the ART engine's (art_warm). Its options here are those its sandbox and JVM depend on.
+  if [[ "$FLAGS" == a* ]]; then
+    ARGS+=(--engine art --headless)
+    [[ "$FLAGS" == *c* ]] && ARGS+=(--control auto)
+    [[ "$FLAGS" == *j* ]] && ARGS+=(--allow-native)
+  fi
   [[ "$FLAGS" == *n* ]] && ARGS+=(--no-network)
   [[ "$FLAGS" == *s* ]] && ARGS+=(--no-sandbox)
   # k: no core dumps (apksim serve): a flag of the standby's name, since its JVM fixes it at its start.
@@ -663,7 +669,7 @@ fi
 if [[ "${1:-}" == --stop-standbys ]]; then
   # This folder's standbys (they also quit after an hour unused, or when work/apksim.jar or work/app.aot change).
   # Every pool slot (APKSIM_STANDBYS) of each name.
-  for FLAGS in "" n s ns k nk sk nsk b nb kb nkb; do
+  for FLAGS in "" n s ns k nk sk nsk b nb kb nkb a{,n}{,s}{,c}{,j}; do
     while read -r SOCK; do
       [[ -f "$SOCK.pid" ]] && kill "$(cat "$SOCK.pid")" 2>/dev/null && echo "stopped standby $(cat "$SOCK.pid")"
       rm -f "$SOCK" "$SOCK.pid"
@@ -685,6 +691,7 @@ PLUGIN_COUNT=0
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then
   STANDBY_SOCK="$2"; shift 2
+  REST=()  # an optional engine's launch reads these
   set -- "$@" /dev/null  # no APK yet
   # Claim the slot: exec below keeps this PID for the JVM.
   if ! (set -C; echo $$ > "$STANDBY_SOCK.pid") 2>/dev/null; then exit 0; fi
@@ -1215,7 +1222,46 @@ if [[ -n "${HEADERS_FILE:-}" ]]; then
   done
   REST=(--header-file "$HEADERS_FILE" ${CLEAN_REST[@]+"${CLEAN_REST[@]}"})
 fi
-# Optional engines read the merged options again, refusing any they do not implement. They never start a standby.
+# The name of the standby that can take this ART launch, in ART_WARM: a, then n no network, s no sandbox, c a control
+# port (its files are in the sandbox's rules), j --allow-native (its JVM options). Empty when it must be cold: a
+# standby's sandbox, JVM options and environment were fixed before this launch was typed, so only options that change
+# none of them are listed. Everything not here launches as if there were no standby. Builtins only.
+art_warm() {
+  local on=""
+  ART_WARM=""
+  if [[ "$OS" == Darwin ]]; then [[ "${APKSIM_STANDBY:-1}" != 0 ]] && on=1
+  elif [[ "$OS" == Linux && ( "${APKSIM_STANDBY:-}" == 1 || "${APKSIM_STANDBY:-}" == cold ) ]]; then on=1; fi
+  [[ -n "$on" && "${APKSIM_STANDBY:-}" != cold && -x "$CLIENT" && -z "$STANDBY_SOCK" && ( -z "${NO_SANDBOX:-}" || -n "$ART_BARE" ) &&
+     ${#ART_JVM_ARG[@]} -eq 0 && ${#ART_PROFILE_ARGS[@]} -eq 0 ]] || return 0
+  [[ -z "${APKSIM_NOCACHE:-}${APKSIM_SANDBOX_TEST:-}${APKSIM_JAVA:-}${APKSIM_ART_FFMPEG:-}${APKSIM_STANDBY_SLOT:-}${TZ:-}" &&
+     -z "${JAVA_TOOL_OPTIONS:-}${JDK_JAVA_OPTIONS:-}${_JAVA_OPTIONS:-}" ]] || return 0
+  local -a a=(${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"})
+  local n=$((${#a[@]} - 1)) i=0 headless="" net="" control="" native=""
+  ((n > 0)) && [[ -f "${a[n]}" ]] || return 0
+  while ((i < n)); do
+    case "${a[i]}" in
+      --headless) headless=1 ;;
+      --no-network) net=n ;;
+      --allow-native) native=j ;;
+      --control) control=c; i=$((i + 1)) ;;
+      --no-defaults|--no-sandbox|--translate-arm64|--fresh|--exit-after-first-frame|--soft-keyboard|--float-on-top) ;;
+      --no-activity|--no-relaunch-on-exit|--no-autofill|--move-shared-data) ;;
+      --engine|--activity|--appearance|--font-scale|--setting|--location|--biometrics|--bluetooth|--device|--device-kind) i=$((i + 1)) ;;
+      --locale|--timezone|--clock|--anim-scale|--feature|--serial|--build|--prop|--permissions|--sensor|--fold|--broadcast) i=$((i + 1)) ;;
+      --timeout|--anr-timeout|--max-fps|--wifi|--cellular|--wifi-signal|--network-profile|--network-host|--audio) i=$((i + 1)) ;;
+      --status-bar|--nav-bar|--window|--window-x|--ui-inspect|--gles|--skip-library) i=$((i + 1)) ;;
+      --ez) i=$((i + 2)) ;;
+      *) return 0 ;;
+    esac
+    i=$((i + 1))
+  done
+  # A window needs AppKit, which a JVM that started headless never loads.
+  [[ -n "$headless" && "$i" -eq "$n" ]] || return 0
+  # Apps that need the optimizing compiler have other JVM options. Their files are listed at the APK's end.
+  if [[ -n "$native" ]] && tail -c 4000000 "${a[n]}" | LC_ALL=C grep -qaE 'lib/arm64-v8a/libflutter\.so|assets/index\.android\.bundle'; then return 0; fi
+  ART_WARM="a$net${ART_BARE:+s}$control$native"
+}
+# Optional engines read the merged options again, refusing any they do not implement.
 if [[ -n "${ENGINE:-}" ]]; then
   [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]] && { echo "--engine $ENGINE: a beamed instance always runs in apksim" >&2; exit 2; }
   if [[ "$ENGINE" == art ]]; then
@@ -1224,6 +1270,12 @@ if [[ -n "${ENGINE:-}" ]]; then
     ART_PROFILE_ARGS=()
     [[ -n "${DEFAULT_PROFILE:-}" && -r "$DEFAULT_PROFILE" ]] && ART_PROFILE_ARGS=(--device-profile "$DEFAULT_PROFILE")
     EXTRA+=("-Dapksim.skinsDir=${APKSIM_SKINS_DIR:-$SKINS_DEFAULT}" "-Dapksim.skinsShared=${APKSIM_SKINS:-}")
+    # A JVM that has started already (art/src/dev/apksim/art/Standby.java), or a cold launch through this script again.
+    art_warm
+    if [[ -n "$ART_WARM" ]]; then
+      exec "$CLIENT" launch-art "$ROOT/apksim" "$KEY" "$ART_WARM" -- "-Dapksim.owner=${APKSIM_OWNER:-Local}" \
+        ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"} -- ${ORIG[@]+"${ORIG[@]}"}
+    fi
     JAVA="${APKSIM_JAVA:-}"
     if [[ -z "$JAVA" ]]; then
       has_script art art-jdk.sh
@@ -1265,8 +1317,16 @@ if [[ -n "${ENGINE:-}" ]]; then
       art_sandbox "$ART_APK" ${EXTRA[@]+"${EXTRA[@]}"}
       ART_EXEC=art_exec
     fi
+    # A standby: the socket is bound outside the sandbox, which could not, and app code must not. Nothing but the
+    # sandbox's options (--spawn-standby) has a say before the launch it will become.
+    ART_LISTEN=()
+    if [[ -n "$STANDBY_SOCK" ]]; then
+      ART_LISTEN=("$CLIENT" listen "$STANDBY_SOCK")
+      ART_PROPS+=("-Dapksim.art.standby=$STANDBY_SOCK")
+      ART_PROFILE_ARGS=() CONF_ARGS=() REST=(--standby)
+    fi
     if [[ -n "${APKSIM_SANDBOX_TEST:-}" ]]; then "$ART_EXEC" ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} /bin/sh -c "$APKSIM_SANDBOX_TEST"; fi
-    "$ART_EXEC" ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} \
+    "$ART_EXEC" ${ART_LISTEN[@]+"${ART_LISTEN[@]}"} ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} \
       ${ART_PROPS[@]+"${ART_PROPS[@]}"} ${ART_NATIVE:+"@$ROOT/art/jvm-native.options"} \
       ${ART_C2:+"@$ROOT/art/jvm-c2.options"} \
       ${ART_DEBUG:+"-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=$ART_DEBUG"} \

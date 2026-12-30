@@ -376,6 +376,7 @@ final class SoftwareEgl {
         case "eglGetError" -> { int was = errors.get()[0]; errors.get()[0] = SUCCESS; return was; }
         case "eglGetDisplay" -> {
           if ((int) a[0] != 0) return fail(vm, type, BAD_PARAMETER);
+          if (!vm.framework.graphics.gles) return fail(vm, type, SUCCESS); // no matching display is not an error
           if (display == null) display = make(vm, displayType, new Handle());
           return display;
         }

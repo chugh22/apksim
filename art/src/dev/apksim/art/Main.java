@@ -63,6 +63,7 @@ public final class Main {
   private String activity, device = "phone", locale = "en-US";
   private int port = -1, timeout, anrTimeout = 5, maxFps = 120;
   private final Vm[] running = new Vm[1];
+  private boolean gles = true, moveSharedData;
   private boolean once, headless, quit, allowNative, translateArm, noNetwork, snapshot, realtimeClock, debug, traceSamples;
   private Path traceFile;
   private String preciseWaits;
@@ -124,6 +125,8 @@ public final class Main {
       else if (arg.equals("--realtime-clock")) realtimeClock = true;
       else if (arg.equals("--trace-samples")) traceSamples = true;
       else if (arg.equals("--translate-arm64")) translateArm = true;
+      // Nothing to move: translated code runs from guest memory, never from a page the Mac maps, so data may share its page.
+      else if (arg.equals("--move-shared-data")) moveSharedData = true;
       else if (arg.equals("--allow-native")) allowNative = true;
       else if (arg.equals("--no-network")) noNetwork = true;
       else if (arg.equals("--network-inspect")) networkInspect = true;
@@ -375,6 +378,11 @@ public final class Main {
             preciseWaits = value;
           }
           case "--max-fps" -> maxFps = number(value, 120);
+          case "--gles" -> gles = switch (value) {
+            case "on" -> true;
+            case "off" -> false;
+            default -> throw new IllegalArgumentException("--gles takes on or off");
+          };
           case "--shot" -> shot = Path.of(value).toAbsolutePath();
           case "--trace" -> traceFile = Path.of(value).toAbsolutePath();
           case "--rec" -> {
@@ -533,10 +541,10 @@ public final class Main {
                      Path recordFile, dev.apksim.net.HarFile.MatchConfig matchConfig, boolean networkInspect, int networkInspectRules,
                      ArtFold.State foldState, Boolean statusBar, String navBar, java.util.List<String> sysfs,
                      String skin, boolean explicitDevice, String deviceKind, ArtRecorder.Config rec,
-                     java.util.List<String> skipLibraries, boolean realtimeClock) {
+                     java.util.List<String> skipLibraries, boolean realtimeClock, boolean gles) {
     Environment(boolean soft, int nightMode, float fontScale, String location, java.util.List<String> sensors,
                 java.util.List<String> data, java.util.List<String> sdcard) {
-      this(soft, nightMode, fontScale, location, sensors, data, sdcard, true, java.util.List.of(), java.util.List.of(), null, null, null, 1, java.util.List.of(), 120, DeviceIdentity.DEFAULT, java.util.List.of(), false, false, java.util.List.of(), null, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false);
+      this(soft, nightMode, fontScale, location, sensors, data, sdcard, true, java.util.List.of(), java.util.List.of(), null, null, null, 1, java.util.List.of(), 120, DeviceIdentity.DEFAULT, java.util.List.of(), false, false, java.util.List.of(), null, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false, true);
     }
 
     Environment(boolean soft, int nightMode, float fontScale, String location, java.util.List<String> sensors,
@@ -544,7 +552,7 @@ public final class Main {
                 java.util.List<String> peripherals, java.util.List<String> health, HarReplay replay, String clock, String timezone,
                 float animScale, java.util.List<String> broadcasts, int maxFps, DeviceIdentity identity,
                 java.util.List<String> settings, boolean explicitFontScale, boolean explicitAnimScale) {
-      this(soft, nightMode, fontScale, location, sensors, data, sdcard, bluetooth, peripherals, health, replay, clock, timezone, animScale, broadcasts, maxFps, identity, settings, explicitFontScale, explicitAnimScale, java.util.List.of(), null, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false);
+      this(soft, nightMode, fontScale, location, sensors, data, sdcard, bluetooth, peripherals, health, replay, clock, timezone, animScale, broadcasts, maxFps, identity, settings, explicitFontScale, explicitAnimScale, java.util.List.of(), null, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false, true);
     }
 
     Environment(boolean soft, int nightMode, float fontScale, String location, java.util.List<String> sensors,
@@ -553,11 +561,12 @@ public final class Main {
                 float animScale, java.util.List<String> broadcasts, int maxFps, DeviceIdentity identity,
                 java.util.List<String> settings, boolean explicitFontScale, boolean explicitAnimScale,
                 java.util.List<String> networkHosts, String networkTrust) {
-      this(soft, nightMode, fontScale, location, sensors, data, sdcard, bluetooth, peripherals, health, replay, clock, timezone, animScale, broadcasts, maxFps, identity, settings, explicitFontScale, explicitAnimScale, networkHosts, networkTrust, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false);
+      this(soft, nightMode, fontScale, location, sensors, data, sdcard, bluetooth, peripherals, health, replay, clock, timezone, animScale, broadcasts, maxFps, identity, settings, explicitFontScale, explicitAnimScale, networkHosts, networkTrust, null, dev.apksim.net.HarFile.MatchConfig.DEFAULT, false, 32, ArtFold.State.OPEN, null, null, java.util.List.of(), null, false, null, null, java.util.List.of(), false, true);
     }
 
     void initialize(Vm vm, Connectivity.Profile profile) {
       vm.framework.realtimeClock = realtimeClock;
+      vm.framework.graphics.gles = gles;
       if (rec != null && rec.active() && vm.recorder == null) vm.recorder = new ArtRecorder(vm, null, rec);
       if (clock != null) vm.clockOffset = java.time.Instant.parse(clock).toEpochMilli() - System.currentTimeMillis();
       if (timezone != null) java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(timezone));
@@ -614,10 +623,19 @@ public final class Main {
       String binderDir = System.getProperty("apksim.art.binderDir");
       if (binderDir != null && Long.getLong("apksim.art.binderOwner", -1L) == ProcessHandle.current().pid())
         new File(binderDir).deleteOnExit();
+      if (args.length == 1 && args[0].equals("--standby")) args = Standby.await();
       main.parse(args);
       if (main.headless || main.testApk != null) System.setProperty("java.awt.headless", "true");
       main.run();
+      Standby.returned();
     } catch (Throwable t) { die(running[0], t); }
+  }
+
+  /** What a standby does while it waits for a launch: one of its own, whose first frame nobody sees. */
+  static void warmUp(Path apk) throws Exception {
+    Main main = new Main();
+    main.parse(new String[] {"--headless", "--no-network", "--exit-after-first-frame", apk.toString()});
+    main.run();
   }
 
   private static void saveCrashBundle(Vm vm, Throwable t) {
@@ -646,15 +664,15 @@ public final class Main {
       // One that the engine's own Java threw: where, since the app has no part in it.
       if (e.getCause() != null)
         for (int i = 0; i < Math.min(4, e.getCause().getStackTrace().length); i++) System.err.println("  host " + e.getCause().getStackTrace()[i]);
-      System.exit(10);
+      Standby.exit(10);
     }
     if (t instanceof IOException || t instanceof IllegalArgumentException || t instanceof UnsupportedOperationException || t instanceof IndexOutOfBoundsException) {
       System.err.println("[apksim] art: " + t.getMessage());
       for (Throwable frame : t.getSuppressed()) System.err.println("  " + frame.getMessage());
-      System.exit(2);
+      Standby.exit(2);
     }
     t.printStackTrace();
-    System.exit(1);
+    Standby.exit(1);
   }
 
   // instrument.py may kill this process as soon as it sees APKSIM_EXIT. Wait for run() to return
@@ -687,7 +705,8 @@ public final class Main {
 
   private void run() throws Exception {
     long start = ProcessHandle.current().info().startInstant().orElseGet(java.time.Instant::now).toEpochMilli();
-    if (System.getenv("APKSIM_T0") != null) start = Long.parseLong(System.getenv("APKSIM_T0"));
+    String asked = System.getProperty("apksim.art.t0", System.getenv("APKSIM_T0"));
+    if (asked != null) start = Long.parseLong(asked);
     Thread watchdog = null;
     if (timeout > 0) {
       watchdog = new Thread(() -> {
@@ -702,7 +721,7 @@ public final class Main {
           current.threads.dump(System.err);
           if (current.processes != null) try { current.processes.close(); } catch (Throwable ignored) {}
         }
-        System.exit(124);
+        Standby.exit(124);
       }, "apksim-art-timeout");
       watchdog.setDaemon(true);
       watchdog.start();
@@ -720,7 +739,7 @@ public final class Main {
         java.util.List.copyOf(settings), explicitFontScale, explicitAnimScale, java.util.List.copyOf(networkHosts), networkTrust,
         recordFile, matchConfig, networkInspect, networkInspectRules,
         foldState, statusBar, navBar, java.util.List.copyOf(sysfs), skin, explicitDevice, deviceKind,
-        recConfig.active() ? recConfig : null, java.util.List.copyOf(skipLibraries), realtimeClock);
+        recConfig.active() ? recConfig : null, java.util.List.copyOf(skipLibraries), realtimeClock, gles);
     boolean allowWebNet = onlineWebView && !noNetwork && (recording == null || unmatchedPolicy() == HarReplay.UnmatchedPolicy.FETCH);
     if (testApk != null) {
       if (nativeWebView) dev.apksim.webview.Mac.require(onlineWebView, allowWebNet);
@@ -733,7 +752,7 @@ public final class Main {
           translateArm, plugins, environment, options);
       ArtRecorder.resetStaticFlags();
       if (Boolean.getBoolean("apksim.exitMarks")) exitMarks(code, watchdog);
-      System.exit(code);
+      Standby.exit(code);
       return;
     }
     Apk archive = Apk.read(apk);
@@ -803,7 +822,7 @@ public final class Main {
           java.util.List.of(), true, true, java.util.List.copyOf(networkHosts), networkTrust,
           recordFile, childConfig, networkInspect, networkInspectRules,
           foldState, statusBar, navBar, java.util.List.copyOf(sysfs), skin, explicitDevice, deviceKind, null,
-          java.util.List.copyOf(skipLibraries), realtimeClock);
+          java.util.List.copyOf(skipLibraries), realtimeClock, gles);
     } else {
       if (declaredProcesses && manifest.hasSecondaryProcesses()) vm.processes = ArtProcesses.createHub(vm, apk, childBaseFlags());
     }
@@ -1031,6 +1050,8 @@ public final class Main {
     flags.add(Integer.toString(maxFps));
     if (allowNative) flags.add("--allow-native");
     if (translateArm) flags.add("--translate-arm64");
+    if (moveSharedData) flags.add("--move-shared-data");
+    if (!gles) { flags.add("--gles"); flags.add("off"); }
     for (String lib : skipLibraries) { flags.add("--skip-library"); flags.add(lib); }
     if (!bluetooth) { flags.add("--bluetooth"); flags.add("off"); }
     identity.appendTo(flags);

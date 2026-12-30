@@ -42,6 +42,24 @@ the remaining exports except the display. EGL10 has its own display but shares t
 Its current-object queries wrap native and EGL14 bindings so a swap goes to the original display.
 On that display, EGL10's no-context and no-surface handles translate to their EGL14 equivalents for unbinding.
 A window surface retains its native window. The last disconnect restores its default geometry.
+`--gles off` (`GuestGraphics.gles`) makes `eglGetDisplay` answer no display and no error, for Java and `ArmGl` alike. Everything
+else then fails with `EGL_BAD_DISPLAY` or its Java stand-in.
+
+`SoftwareTriangles` resolves a fragment program's terms once per draw (`Fragment`: which are constant, uniform, interpolated
+or sampled) and hoists the edge equations out of the pixel loop. Rows of a triangle covering more than 32,768 pixels are
+shared between the common pool's threads. Each row depends only on its own, so the picture is the same (`largeTriangles` in
+`GraphicsTest`). A draw that samples its own target stays on one thread. A full window of 822x1782, best of 12 draws, M-series Mac:
+
+| | Before | After | After, one thread |
+|---|---:|---:|---:|
+| Texture with blending | 179 ms | 14.5 ms | 77 ms |
+| Vertex colors with depth | 50 ms | 4.5 ms | 22 ms |
+| One color | 14.5 ms | 0.9 ms | 3.9 ms |
+
+The output matched the old code's in 4,000 random draws (programs, blending, depth, stencil, culling, masks, perspective).
+Not done: a GPU. ANGLE on Metal needs its own library in the sandbox's rules and a second implementation of `ArmGl`'s calls,
+and the CPU path stays for Linux and Windows either way.
+
 Window surfaces can post to a TextureView, standalone SurfaceTexture, ImageReader or ANativeWindow through `GuestSurface`.
 The recordable window config matches even when the app omits the surface type. Java
 `EGLExt.eglPresentationTimeANDROID` sets the window's timestamp in nanoseconds until changed.

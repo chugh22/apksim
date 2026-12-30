@@ -828,6 +828,40 @@ DeviceProfile holds the shared presets and custom display parser. DisplayControl
 pixel dimensions, density and orientation to ART. Some platform widgets still have fixed pixel
 sizes and a round watch display is rectangular in the interpreter.
 
+### ART standbys
+
+Warm launches for `--engine art`, headless only. User page: docs/art.md "Warm launches". They share the default engine's
+names, claims, pool and refill rules ("Warm launches" above) and nothing of its JVM.
+
+- **Who may be warm** is `art_warm` in the launcher: an allow-list of options, because a standby's sandbox, JVM options and
+  environment were fixed before the launch was typed. An option missing from it launches cold. When adding one, ask whether the
+  sandbox profile, a JVM option or a file access depends on it. The name says what was fixed: `a`, then `n` no network, `s` no
+  sandbox, `c` a control port, `j` `--allow-native`.
+- **The socket is bound outside the sandbox.** `apksim-client listen SOCK CMD...` binds it, then execs `sandbox-exec ... java`
+  with it as descriptor 3. The standby cannot make sockets, remove its own name or start another JVM. The client does all of
+  that: after the standby's answer it removes the names, and two seconds later starts the next standby from a process outside
+  any sandbox. The standby closes descriptor 3 before app code runs.
+- **The hand-off** (`apksim-client launch-art`): the standby greets with `G`, so that a client never writes to one that is
+  stale or quitting. The client sends time, folder, options and APK path, with stdio and the *open* APK as descriptors.
+  The sandbox cannot read the APK by name, so the standby clones the descriptor into its scratch folder (`fclonefileat`,
+  a copy where cloning is not possible). It answers `A`. Before that answer every failure becomes a cold launch, after it none does.
+- **`Standby.java`** draws the view fixture (in `art.jar` as `warm-up.apk`) on a thread of its own, which ends. The guest must
+  not stay in memory afterwards: its default uncaught handler is reset, and its compiled classes are hidden
+  classes without `ClassOption.STRONG` (`CallShapes.lasting`). Two collections follow. Both leaks were found in a heap
+  dump and cost 6 MB per standby and 12 MB per launch.
+- **Paths**: `user.dir` changes at the hand-off, but nio resolves against the folder the JVM started in. Resolve a path from a
+  command with `Standby.path`. `Standby.original` is the APK as typed, for messages and replies.
+- **Exit**: use `Standby.exit` or `Standby.halt`, not `System.exit`. HotSpot waits up to 300 ms at exit for threads in native
+  code, and AWT keeps one there also when headless. A warm launch leaves by `_exit` in the last of the JDK's own shutdown
+  hooks (`art/raw/LastHook.java`), after files are deleted. A cold launch still waits.
+- **Signals**: a client that dies or gets Ctrl-C closes its socket, and the instance ends with 130.
+
+Checked by `check_standby` in scripts/art-sandbox-check.py: a warm launch is refused what a cold one is, from an app's native
+method, and folder, exit codes, clean-up, a killed launcher and `--stop-standbys` behave. Measured on an M-series Mac, JDK 24,
+interleaved: docs/art.md. Not done: windows (AWT starts headless and cannot change), data slots, `--shot` and other named files,
+which would need the client to pass descriptors, and Windows. Linux uses the same code when asked (`APKSIM_STANDBY=1`, tried by
+hand in an arm64 container with JDK 21), without a check in CI.
+
 ### The ART sandbox
 
 `scripts/art-sandbox.sh` (sourced only for `--engine art` on a Mac, `--no-sandbox` not typed) writes the profile and the

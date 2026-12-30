@@ -29,9 +29,11 @@ foreach ($name in 'Axml', 'BinderLink', 'CompatTable', 'DeviceProfile', 'NodeSel
 $sources += Join-Path $root 'runtime/src/main/java/dev/apksim/dex/DexFile.java'
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
 try {
-  # The ARM64 interpreter's memory uses the JDK's own accessors. --release hides them, so that one file is built apart.
+  # The ARM64 interpreter's memory and a standby's last shutdown hook use the JDK's own classes. --release hides them, so
+  # those files are built apart.
   & $javac -source 17 -target 17 '-Xlint:-options' -encoding UTF-8 --add-exports 'java.base/jdk.internal.misc=ALL-UNNAMED' `
-    -d $classes (Join-Path $root 'art/raw/ArmRaw.java')
+    --add-exports 'java.base/jdk.internal.access=ALL-UNNAMED' `
+    -d $classes (Join-Path $root 'art/raw/ArmRaw.java') (Join-Path $root 'art/raw/LastHook.java')
   if ($LASTEXITCODE -ne 0) { throw 'Compilation of the guest memory accessors failed.' }
   # The full list of source paths can exceed CreateProcess's 32K limit. javac treats
   # backslashes inside quotes as escapes. Keep the checkout path out of the file so
@@ -54,7 +56,7 @@ try {
     Write-Host 'JDK 22+ needed for SQLite support, building without SQLite.'
   }
   $manifest = Join-Path $scratch 'manifest'
-  Set-Content -LiteralPath $manifest -Encoding ascii -Value 'Add-Exports: java.base/jdk.internal.misc'
+  Set-Content -LiteralPath $manifest -Encoding ascii -Value 'Add-Exports: java.base/jdk.internal.misc java.base/jdk.internal.access'
   # The platform's files one by one, so that the engine reads those an app uses and holds none.
   Copy-Item -Path (Join-Path $root 'art/res/*') -Destination $classes -Recurse -Force
   Copy-Item -Path (Join-Path $root 'runtime/src/main/resources/dev/apksim/compat-table.tsv') -Destination (Join-Path $classes 'dev/apksim/compat-table.tsv') -Force
@@ -73,6 +75,8 @@ try {
   }
   if ($LASTEXITCODE -ne 0) { throw 'Unpacking the platform files failed.' }
   Remove-Item -LiteralPath (Join-Path $res 'framework.zip')
+  # The app a standby launches before anybody asks for one (Standby.java).
+  Copy-Item -LiteralPath (Join-Path $root 'testapks/view-fixture/view-fixture.apk') -Destination (Join-Path $res 'warm-up.apk') -Force
   & $jar --create --file $new --manifest $manifest --main-class dev.apksim.art.Main -C $classes .
   if ($LASTEXITCODE -ne 0) { throw 'Creating art.jar failed.' }
   # Single pictures are read from the middle of this font, so it is stored as it is.

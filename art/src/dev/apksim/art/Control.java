@@ -64,8 +64,8 @@ final class Control implements AutoCloseable {
         Files.deleteIfExists(dir.resolve("launch.info"));
       }
       dir.toFile().deleteOnExit();
-      String owner = System.getenv().getOrDefault("APKSIM_OWNER", "Local");
-      String info = "apk=" + apk.toAbsolutePath().toString().replaceAll("\\p{Cntrl}", " ")
+      String owner = System.getProperty("apksim.owner", System.getenv().getOrDefault("APKSIM_OWNER", "Local"));
+      String info = "apk=" + Standby.original(apk).toString().replaceAll("\\p{Cntrl}", " ")
           + "\ndevice=" + device + "\nowner=" + owner.replaceAll("\\p{Cntrl}", " ") + "\nengine=art\n";
       Files.writeString(dir.resolve("launch.info"), info, StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();
       Files.writeString(dir.resolve("control.port"), Integer.toString(port), StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();

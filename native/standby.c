@@ -16,6 +16,10 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#ifdef __APPLE__
+#include <sys/clonefile.h>
+#include <sys/sysctl.h>
+#endif
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -80,8 +84,9 @@ static int read_full(int fd, void *buf, size_t n) {
 }
 
 // Waits up to timeoutMs for a launch. Returns its message (NUL-separated strings), or null on timeout. The caller then
-// takes the launch (nativeAdopt) or turns it down (nativeDecline).
-JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, jclass c, jint lfd, jint timeoutMs) {
+// takes the launch (nativeAdopt) or turns it down (nativeDecline). greet: the socket was there before this standby had
+// booted (ART, below), so the client waits for a byte that says it has.
+static jbyteArray accept_launch(JNIEnv *env, jint lfd, jint timeoutMs, int greet) {
   for (;;) {
     struct pollfd p = {lfd, POLLIN, 0};
     int n = poll(&p, 1, timeoutMs);
@@ -89,6 +94,19 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
     if (n <= 0) return NULL;
     int fd = accept(lfd, NULL, NULL);
     if (fd < 0) continue;
+    if (greet) {
+      // A client that gave up while this one booted has closed its end. One that says nothing must not hold the rest up.
+      struct timeval limit = {2, 0};
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+#ifdef SO_NOSIGPIPE
+      int on = 1;
+      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+      if (write(fd, "G", 1) != 1) {
+        close(fd);
+        continue;
+      }
+    }
     uint32_t len = 0;
     char control[CMSG_SPACE((3 + HAND_MAX) * sizeof(int))];
     struct iovec iov = {&len, sizeof len};
@@ -122,6 +140,10 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
       close(fd);
       continue;
     }
+    if (greet) {
+      struct timeval none = {0, 0};
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof none);
+    }
     memcpy(pending, fds, sizeof fds);
     conn = fd;
     jbyteArray out = (*env)->NewByteArray(env, (jsize) len);
@@ -129,6 +151,10 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
     free(body);
     return out;
   }
+}
+
+JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, jclass c, jint lfd, jint timeoutMs) {
+  return accept_launch(env, lfd, timeoutMs, 0);
 }
 
 JNIEXPORT void JNICALL Java_dev_apksim_Standby_nativeClose(JNIEnv *env, jclass c, jint fd) {
@@ -302,4 +328,82 @@ JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeExec(JNIEnv *env, jclass c,
   sigprocmask(SIG_SETMASK, &none, NULL);
   execv(argv[0], argv);
   return errno;
+}
+
+// The ART engine's standby (art/src/dev/apksim/art/Standby.java): the same hand-off, with the launch's APK behind its
+// stdio, for a process that a sandbox keeps from everything it was not started with.
+
+JNIEXPORT jbyteArray JNICALL Java_dev_apksim_art_Standby_nativeAccept(JNIEnv *env, jclass c, jint lfd, jint timeoutMs) {
+  return accept_launch(env, lfd, timeoutMs, 1);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeClose(JNIEnv *env, jclass c, jint fd) {
+  close(fd);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_apksim_art_Standby_nativeAdopt(JNIEnv *env, jclass c) {
+  return Java_dev_apksim_Standby_nativeAdopt(env, c);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeDecline(JNIEnv *env, jclass c) {
+  Java_dev_apksim_Standby_nativeDecline(env, c);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeAwaitHangup(JNIEnv *env, jclass c) {
+  Java_dev_apksim_Standby_nativeAwaitHangup(env, c);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeSendExit(JNIEnv *env, jclass c, jint code) {
+  Java_dev_apksim_Standby_nativeSendExit(env, c, code);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_art_Standby_nativeLeave(JNIEnv *env, jclass c, jint code) {
+  Java_dev_apksim_Standby_nativeLeave(env, c, code);
+}
+
+// Puts the APK that came with the launch at PATH: a clone where the disk can make one, or else a copy. The descriptor
+// closes here, so no app code ever holds it. Returns errno, 0 when done.
+JNIEXPORT jint JNICALL Java_dev_apksim_art_Standby_nativeStageApk(JNIEnv *env, jclass c, jstring jpath) {
+  if (nhanded != 1) return EBADF;
+  const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+  int in = handed[0], rc = 0;
+#ifdef __APPLE__
+  if (fclonefileat(in, AT_FDCWD, path, 0) == 0) goto done;
+#endif
+  int out = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (out < 0) rc = errno;
+  char *buffer = rc == 0 ? malloc(1 << 20) : NULL;
+  if (rc == 0 && !buffer) rc = ENOMEM;
+  for (off_t at = 0; rc == 0;) {
+    ssize_t n = pread(in, buffer, 1 << 20, at);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) rc = errno;
+    if (n <= 0) break;
+    at += n;
+    for (ssize_t done = 0; done < n && rc == 0;) {
+      ssize_t w = write(out, buffer + done, (size_t) (n - done));
+      if (w >= 0) done += w;
+      else if (errno != EINTR) rc = errno;
+    }
+  }
+  free(buffer);
+  if (out >= 0) close(out);
+#ifdef __APPLE__
+done:
+#endif
+  drop_handed();
+  (*env)->ReleaseStringUTFChars(env, jpath, path);
+  return rc;
+}
+
+// Whether the Mac is short of memory (its own warning level), or under PERCENT of it is left. Never on other systems.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_art_Standby_nativeMemoryShort(JNIEnv *env, jclass c, jint percent) {
+#ifdef __APPLE__
+  int level = 1, left = 100;
+  size_t n = sizeof level;
+  if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &n, NULL, 0) == 0 && level > 1) return JNI_TRUE;
+  n = sizeof left;
+  if (sysctlbyname("kern.memorystatus_level", &left, &n, NULL, 0) == 0 && left < percent) return JNI_TRUE;
+#endif
+  return JNI_FALSE;
 }

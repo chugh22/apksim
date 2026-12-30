@@ -200,7 +200,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The quick checks run both scripts. `--compare N` adds N pairs of alternating cold headless launches per APK,
   after one unmeasured launch of each. It uses the hold time and judge from startup-gate.py and fails when
   the interpreter's median exceeds footprint-gate.json's idle allowance, including inconclusive increases.
-  This local comparison needs both engines. `scripts/bench.py --engine art --cold --mem` needs only the
+  This local comparison needs both engines. `scripts/bench.py --engine art --headless` measures cold and warm launches
+  (launch.md "ART standbys"). `scripts/bench.py --engine art --cold --mem` needs only the
   standalone build and starts the JAR directly on Windows. `--min-saving PERCENT` sets an additional minimum RSS reduction per screen.
   `--cycles` and `--compose-cycles` check recreation, navigation and Compose interactions. They fail
   on more than 32 MiB of idle growth after cooldown. See docs/art.md for the paired measurements.
@@ -1719,7 +1720,8 @@ scripts/art-sandbox-check.py (Mac, in `mac-native`) tries what ART's sandbox for
 profile, from an app's JNI method and from a plugin, and each again with `--no-sandbox`, where it must succeed. It then
 checks native opt-in, offline ARM64 translation, outputs, slot isolation during saves and a read-only release with its
 class archive. With the Compose sample it checks SQLite and the offline WebView (logged-in session and WebKit library
-needed). The sample holds its WebView until the page finishes and JavaScript returns the screen dimensions.
+needed), and repeats the native method's attempts in a warm launch, with the exit codes, clean-up and `--stop-standbys` of
+standbys. The other cases run with `APKSIM_STANDBY=0`. The sample holds its WebView until the page finishes and JavaScript returns the screen dimensions.
 For `--ble` the sandbox check reads a relative JSON file and checks that its sibling
 and writes to the file stay blocked.
 The Mac job also runs the ART variants of the worker, bundle, coverage and observer checks with the sample test APKs.

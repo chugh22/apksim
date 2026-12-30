@@ -370,6 +370,11 @@ public final class GraphicsTest {
     check(version == 0x30000 && "3.0".equals(vm.call(info, "getGlEsVersion", "()Ljava/lang/String;")), "device GLES version");
     Calls gl = new Calls();
     int[] out = {-1, -1, -1};
+    vm.framework.graphics.gles = false; // --gles off
+    check(gl.call("eglGetDisplay", display, 0) == vm.framework.context.instance(display) && (int) gl.call("eglGetError", "I") == 0x3000,
+        "a device without OpenGL has no display, which is not an error");
+    check((int) gl.call("eglInitialize", "Z", vm.framework.context.instance(display), out, 1, out, 2) == 0, "nothing to initialize");
+    vm.framework.graphics.gles = true;
     Object d = gl.call("eglGetDisplay", display, 0);
     check(d != vm.framework.context.instance(display), "default EGL display");
     check((int) gl.call("eglInitialize", "Z", d, out, 1, out, 2) == 1 && out[1] == 1 && out[2] == 4, "EGL version");
@@ -631,6 +636,90 @@ public final class GraphicsTest {
   }
 
   /** A DEX HandlerThread clears a TextureView and swaps it into the window. */
+  /** A large triangle's rows are shared between threads and a small one's are not. Both give the same picture. */
+  private static void largeTriangles() throws Exception {
+    Vm vm = new Vm(java.util.List.of(), "dev.apksim.graphics");
+    SoftwareEgl egl = vm.framework.graphics.egl;
+    String base = "Landroid/opengl/EGL";
+    int width = 512, height = 256; // twice the pixels from which rows are shared, so that a half still is
+    int[] out = new int[1];
+    Object[] configs = new Object[1];
+    Object d = egl.call(vm, "eglGetDisplay", base + "Display;", new Object[]{0});
+    egl.call(vm, "eglInitialize", "Z", new Object[]{d, null, 0, null, 0});
+    egl.call(vm, "eglChooseConfig", "Z", new Object[]{d, new int[]{0x3025, 16, 0x3038}, 0, configs, 0, 1, out, 0});
+    Object c = egl.call(vm, "eglCreateContext", base + "Context;", new Object[]{d, configs[0], vm.framework.context.instance(base + "Context;"), new int[]{0x3098, 2, 0x3038}, 0});
+    Object s = egl.call(vm, "eglCreatePbufferSurface", base + "Surface;", new Object[]{d, configs[0], new int[]{0x3057, width, 0x3056, height, 0x3038}, 0});
+    check((int) egl.call(vm, "eglMakeCurrent", "Z", new Object[]{d, s, s, c}) == 1, "large surface");
+    class Gl {
+      Object call(String name, Object... args) {
+        Object result = egl.gl(name, args);
+        check(result != Platform.MISSING && (int) egl.gl("glGetError", new Object[0]) == 0, name);
+        return result;
+      }
+    }
+    Gl gl = new Gl();
+    int program = (int) gl.call("glCreateProgram");
+    for (String source : new String[]{
+        "attribute vec4 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = aPos; vUv = aUv; }",
+        "precision mediump float; uniform sampler2D uTex; varying vec2 vUv; void main(){ gl_FragColor = texture2D(uTex, vUv); }"}) {
+      int shader = (int) gl.call("glCreateShader", source.startsWith("attribute") ? 0x8b31 : 0x8b30);
+      gl.call("glShaderSource", shader, source);
+      gl.call("glCompileShader", shader);
+      gl.call("glAttachShader", program, shader);
+    }
+    gl.call("glLinkProgram", program);
+    gl.call("glUseProgram", program);
+    var random = new java.util.Random(7);
+    byte[] texels = new byte[16 * 16 * 4];
+    random.nextBytes(texels);
+    int[] texture = new int[1];
+    gl.call("glGenTextures", 1, texture, 0);
+    gl.call("glBindTexture", 0xde1, texture[0]);
+    gl.call("glTexParameteri", 0xde1, 0x2801, 0x2601);
+    gl.call("glTexImage2D", 0xde1, 0, 0x1908, 16, 16, 0, 0x1908, 0x1401, java.nio.ByteBuffer.wrap(texels));
+    gl.call("glUniform1i", gl.call("glGetUniformLocation", program, "uTex"), 0);
+    gl.call("glViewport", 0, 0, width, height);
+    gl.call("glEnable", 0xbe2);
+    gl.call("glBlendFunc", 0x302, 0x303);
+    gl.call("glEnable", 0xb71);
+    gl.call("glDepthFunc", 0x203);
+    float[][] scenes = new float[4][];
+    for (int i = 0; i < scenes.length; i++) {
+      scenes[i] = new float[6 * 6];
+      for (int v = 0; v < 6; v++) {
+        int corner = v < 3 ? v : v - 2; // two triangles over nearly all of the surface, each on its own slant
+        float[] vertex = {(corner & 1) == 0 ? -1.2f : 1.3f, corner < 2 ? -1.1f : 1.4f, random.nextFloat() - .5f, 1 + random.nextFloat() / 4,
+            random.nextFloat() * 2, random.nextFloat() * 2};
+        System.arraycopy(vertex, 0, scenes[i], v * 6, 6);
+      }
+    }
+    java.nio.ByteBuffer[] pictures = new java.nio.ByteBuffer[2];
+    for (int k = 0; k < 2; k++) {
+      gl.call("glDisable", 0xc11);
+      gl.call("glClear", 0x4100);
+      if (k == 1) gl.call("glEnable", 0xc11);
+      for (float[] scene : scenes) {
+        for (String name : new String[]{"aPos", "aUv"}) {
+          int at = (int) gl.call("glGetAttribLocation", program, name);
+          gl.call("glEnableVertexAttribArray", at);
+          gl.call("glVertexAttribPointer", at, name.equals("aPos") ? 4 : 2, 0x1406, 0, 24,
+              java.nio.FloatBuffer.wrap(scene).position(name.equals("aPos") ? 0 : 4));
+        }
+        for (int y = 0; y < height; y += k == 0 ? height : 16) { // sixteen rows at a time are too few to share
+          if (k == 1) gl.call("glScissor", 0, y, width, 16);
+          gl.call("glDrawArrays", 4, 0, 6);
+        }
+      }
+      pictures[k] = java.nio.ByteBuffer.allocateDirect(width * height * 4);
+      gl.call("glReadPixels", 0, 0, width, height, 0x1908, 0x1401, pictures[k]);
+    }
+    var colors = new java.util.HashSet<Integer>();
+    for (int i = 0; i < width * height; i++) colors.add(pictures[0].getInt(i * 4));
+    check(colors.size() > 1000, "a textured picture, not " + colors.size() + " colors");
+    check(pictures[0].equals(pictures[1]), "rows drawn together and in strips");
+    egl.call(vm, "eglReleaseThread", "Z", new Object[0]);
+  }
+
   private static void eglWindow() throws Exception {
     Framework app = launch("glframe");
     try (var workers = app.vm.threads) {
@@ -842,6 +931,7 @@ public final class GraphicsTest {
       pixels.flush();
     }
     egl();
+    largeTriangles();
     eglWindow();
     eglAlpha();
     gradients();

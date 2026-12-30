@@ -118,10 +118,14 @@ final class CallShapes {
   /** A compiled method's class, initialized, with its constants handed over by the caller. */
   static CallCode instance(byte[] file) { return create(hidden(file)); }
 
+  /** Whether compiled methods may stay for good, as in a process that runs one app. A standby's warm-up app may not. */
+  static volatile boolean lasting = true;
+
   /** STRONG shares the engine's class loader data: a class loader's worth of metaspace less for each method. */
   static Class<?> hidden(byte[] file) {
     try {
-      return LOOKUP.defineHiddenClass(file, true, MethodHandles.Lookup.ClassOption.STRONG).lookupClass();
+      var options = lasting ? new MethodHandles.Lookup.ClassOption[] {MethodHandles.Lookup.ClassOption.STRONG} : new MethodHandles.Lookup.ClassOption[0];
+      return LOOKUP.defineHiddenClass(file, true, options).lookupClass();
     } catch (IllegalAccessException e) {
       throw new IllegalStateException(e);
     }

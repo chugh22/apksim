@@ -49,8 +49,8 @@ final class DexClass {
 
   /** Method lookups by call site, for sites that see several classes. A slot is replaced on collision. */
   MethodLink.Cached[] lookups = new MethodLink.Cached[8];
-  /** Types this class was found to be, and not to be, an instance of. A slot is replaced on collision. */
-  final TypeLink[] is = new TypeLink[8], isNot = new TypeLink[8];
+  /** Types this class was found to be, and not to be, an instance of. TypeLink grows them. */
+  TypeLink[] is = new TypeLink[8], isNot = new TypeLink[8];
   /** Links whose answer depends on the calling class: invoke-super and caller-sensitive platform methods. */
   private Map<Integer, MethodLink> own;
   private String absent;

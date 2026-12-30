@@ -617,12 +617,15 @@ final class Interpreter {
       if (index < 0 || index >= a.length) throw new ArrayIndexOutOfBoundsException(index);
       Object obj = Vm.ref(value);
       if (obj != null) {
-        String component = vm.arrayType(array).substring(1);
-        if (!vm.isInstance(obj, component)) throw new ArrayStoreException(component);
+        // Null for a plain Object[], which most stores are into and which takes anything.
+        TypeLink component = vm.component(a);
+        if (component != null && !component.accepts(obj)) throw new ArrayStoreException(component.descriptor);
         // Varargs pass the array itself to library code (String.format, Arrays.asList, ...).
         // Keep boxed library references in their native representation until aget-object.
-        Object peer = identity(obj);
-        if (a.getClass().componentType().isInstance(peer)) obj = peer;
+        if (!(obj instanceof Inst)) {
+          Object peer = identity(obj);
+          if (a.getClass() == Object[].class || a.getClass().componentType().isInstance(peer)) obj = peer;
+        }
       }
       a[index] = obj;
     } else putBits(array, index, bits(value, "array element"));

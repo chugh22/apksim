@@ -268,6 +268,15 @@ final class Vm {
     String type = arrayTypes.get(to);
     return type == null || type.equals(arrayTypes.get(from));
   }
+  /** What an array of references may hold, or null for any object. */
+  TypeLink component(Object[] array) {
+    ArrayTypes.Entry known = arrayTypes.entry(array);
+    if (known != null) {
+      TypeLink component = known.component;
+      return component != null ? component : (known.component = link(known.type.substring(1)));
+    }
+    return array.getClass() == Object[].class ? null : link(hostType(array.getClass()).substring(1));
+  }
   String arrayType(Object array) {
     // A primitive array's host class says it all. Any array of references may stand for a guest type.
     String type = array instanceof Object[] ? arrayTypes.get(array) : null;

@@ -63,7 +63,7 @@ final class Microphone {
   }
 
   private String loadHostFile(String path) {
-    Path p = Path.of(path).toAbsolutePath();
+    Path p = Standby.path(path);
     try {
       if (!Files.isRegularFile(p) || !Files.isReadable(p))
         return "error: " + p + " is missing, or the sandbox cannot read it";

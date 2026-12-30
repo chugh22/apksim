@@ -449,7 +449,7 @@ final class Commands {
         if (trimmed.startsWith("--skin ")) { withSkin = true; trimmed = trimmed.substring(7).trim(); }
         else if (trimmed.startsWith("--raw ")) { trimmed = trimmed.substring(6).trim(); }
         if (trimmed.isBlank() || trimmed.startsWith("--")) return "error: usage: shot [--skin|--raw] FILE.png";
-        write(Path.of(trimmed), withSkin);
+        write(Standby.path(trimmed), withSkin);
       }
       case "restart" -> { return fw.restartFresh(arg); }
       case "diff" -> { return diffImages(arg); }
@@ -561,9 +561,9 @@ final class Commands {
   private static String diffImages(String arg) throws IOException {
     String[] parts = arg.trim().split("\\s+");
     if (parts.length < 2 || parts.length > 4) return "error: usage: diff GOLDEN ACTUAL [MAP] [DELTA]";
-    Path goldenPath = Path.of(parts[0]).toAbsolutePath();
-    Path actualPath = Path.of(parts[1]).toAbsolutePath();
-    Path mapPath = parts.length >= 3 && !parts[2].matches("[0-9]+") ? Path.of(parts[2]).toAbsolutePath() : null;
+    Path goldenPath = Standby.path(parts[0]);
+    Path actualPath = Standby.path(parts[1]);
+    Path mapPath = parts.length >= 3 && !parts[2].matches("[0-9]+") ? Standby.path(parts[2]) : null;
     int delta = 0;
     try {
       if (parts.length == 4) delta = Integer.parseInt(parts[3]);
