@@ -170,7 +170,9 @@ final class Jit {
       methods.incrementAndGet();
       if (TRACE) System.err.printf("[jit] %s%s %d units, %d bytes, %.2f ms%n", m, osr < 0 ? "" : " at " + osr,
           m.insns.length - 1, file.length, (System.nanoTime() - start) / 1e6);
-    } catch (JitMethod.Unsupported | IllegalStateException e) {
+    } catch (RuntimeException | LinkageError e) {
+      // Whatever a compile fails with, the method stays interpreted and the compiler thread goes on.
+      if (SYNC && !(e instanceof JitMethod.Unsupported) && !(e instanceof IllegalStateException)) throw e;
       failed.incrementAndGet();
       if (TRACE) System.err.println("[jit] " + m + " stays interpreted: " + e.getMessage());
       return;

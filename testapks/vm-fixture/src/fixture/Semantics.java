@@ -343,6 +343,16 @@ public class Semantics {
     }
     return total;
   }
+  static int divided(int k) { return 100 / k; }
+  // Asked of the exception's own type, often enough for the call to get code of its own.
+  static String thrower() {
+    String last = "";
+    for (int i = 0; i < 300; i++) {
+      try { divided(0); }
+      catch (ArithmeticException e) { last = e.getStackTrace()[0].getMethodName() + " " + e.getStackTrace()[1].getMethodName(); }
+    }
+    return last;
+  }
   static int caught(Cell c, int k) {
     int state = k * 10;
     try { state++; c.fail(k); state++; return state; }
@@ -365,6 +375,7 @@ public class Semantics {
     try { none.put(1); say("no"); } catch (NullPointerException e) { say(names(e)); }
     try { say("" + none.get()); } catch (NullPointerException e) { say(names(e)); }
     say(names(where()));
+    say(thrower());
   }
   static Throwable where() { return here(); }
   static Throwable here() { return new Mine(0); }

@@ -98,6 +98,10 @@ final class HostCalls {
       Method m = Core.method(c, key.name, params, key.ret, isStatic);
       if (m == null || !Modifier.isPublic(m.getModifiers()) || !m.getReturnType().descriptorString().equals(key.ret)
           || m.getDeclaringClass() == Object.class) return Void.class;
+      // As in Core.resolve: a hook on Throwable.getStackTrace also answers for the exceptions that inherit it.
+      String declaring = m.getDeclaringClass().descriptorString();
+      if (!declaring.equals(owner) && (HostHooks.find(declaring, key.key) != null
+          || HostHooks.owner(declaring, key.name, key.descriptor, key.params) != null)) return Void.class;
       last = !isStatic && (Modifier.isFinal(m.getModifiers()) || Modifier.isFinal(c.getModifiers()));
       if (guest && !last) return Void.class;
     }
