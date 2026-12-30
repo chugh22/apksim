@@ -927,7 +927,7 @@ final class Web extends Box.Absolute {
 
   // ---- PageListener (events from native/webview.m) ----
 
-  private static final class PageListener implements BrowserProvider.Listener {
+  static final class PageListener implements BrowserProvider.Listener {
     private final Vm vm;
     private final java.lang.ref.WeakReference<Web> ref;
     volatile BrowserProvider.Page owner;
@@ -956,11 +956,20 @@ final class Web extends Box.Absolute {
       });
     }
 
+    // The native page can still be alive after the guest view has been collected. In
+    // particular, WebKit is waiting for a decision even if the main queue lost its view.
+    private void abandoned(int type, long key) {
+      BrowserProvider.Page page = owner;
+      if (page == null) return;
+      if (type == BrowserProvider.EV_POLICY) page.decide(key, false);
+      else if (type == BrowserProvider.EV_BRIDGE || type == BrowserProvider.EV_DIALOG && key != 0)
+        page.answerBridge(key, null);
+    }
+
     @Override public void onEvent(long id, int type, long[] n, String[] s) {
       Web web = ref.get();
       if (web == null) {
-        if ((type == BrowserProvider.EV_BRIDGE || type == BrowserProvider.EV_DIALOG && n[2] != 0) && owner != null)
-          owner.answerBridge(n[2], null);
+        abandoned(type, n[2]);
         if (type == BrowserProvider.EV_TASK_GONE) WebRequests.gone(n[2]);
         return;
       }
@@ -1013,7 +1022,7 @@ final class Web extends Box.Absolute {
         default -> vm.framework.loopers.postMain(() -> {
           Web current = ref.get();
           if (current != null && current.browser != null && current.browser.id() == id) current.event(owner, type, n, s);
-          else if (type == BrowserProvider.EV_DIALOG && n[2] != 0 && owner != null) owner.answerBridge(n[2], null);
+          else abandoned(type, n[2]);
         });
       }
     }
